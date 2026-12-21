@@ -1,178 +1,337 @@
-from datetime import date, timedelta
-from decimal import Decimal, ROUND_HALF_UP
 import calendar
+import unicodedata
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-DOIS_DECIMAIS = Decimal("0.01")
+PERIODICIDADES = [
+    "Mensal",
+    "Quinzenal",
+    "Semanal",
+    "Diário",
+    "Bimestral",
+    "Trimestral",
+    "Semestral",
+    "Anual",
+]
+
+_TOLERANCIA = Decimal("0.005")
 
 
-def arredondar(valor: Decimal) -> Decimal:
-    return valor.quantize(DOIS_DECIMAIS, rounding=ROUND_HALF_UP)
+def _sem_acento(texto: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(texto or ""))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch)).strip().lower()
 
 
-def avancar_periodo(data_base: date, periodicidade: str) -> date:
-    """Avança 1 dia, 1 semana ou 1 mês a partir de uma data."""
-    p = periodicidade.strip().upper().replace("Á", "A")
-    if p == "DIARIO":
-        return data_base + timedelta(days=1)
-    elif p == "SEMANAL":
-        return data_base + timedelta(days=7)
-    elif p == "MENSAL":
-        mes = data_base.month
-        ano = data_base.year + (1 if mes == 12 else 0)
-        mes = 1 if mes == 12 else mes + 1
-        ultimo_dia = calendar.monthrange(ano, mes)[1]
-        dia = min(data_base.day, ultimo_dia)
-        return date(ano, mes, dia)
-    raise ValueError(f"Periodicidade inválida: {periodicidade}")
+def _para_date(valor) -> date:
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    return date.fromisoformat(str(valor)[:10])
+
+
+def to_decimal(valor) -> Decimal:
+    if isinstance(valor, Decimal):
+        return valor
+    if valor is None or valor == "":
+        return Decimal("0")
+    try:
+        return Decimal(str(valor))
+    except InvalidOperation:
+        return Decimal("0")
+
+
+def arredondar(valor) -> Decimal:
+    return to_decimal(valor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def parse_valor_brl(texto: str) -> Decimal:
+    limpo = str(texto or "").strip().replace("R$", "").replace(" ", "")
+    if not limpo:
+        raise ValueError("Valor vazio")
+
+    if "," in limpo and "." in limpo:
+        if limpo.rfind(",") > limpo.rfind("."):
+            limpo = limpo.replace(".", "").replace(",", ".")
+        else:
+            limpo = limpo.replace(",", "")
+    elif "," in limpo:
+        limpo = limpo.replace(",", ".")
+    elif "." in limpo:
+        partes = limpo.split(".")
+        if len(partes) > 2 or (len(partes) == 2 and len(partes[1]) == 3 and partes[1].isdigit()):
+            limpo = limpo.replace(".", "")
+
+    return arredondar(Decimal(limpo))
+
+
+def _somar_meses(data_base: date, meses: int, dia_ancora: int) -> date:
+    total_meses = (data_base.year * 12 + (data_base.month - 1)) + meses
+    ano = total_meses // 12
+    mes = (total_meses % 12) + 1
+    ultimo_dia = calendar.monthrange(ano, mes)[1]
+    dia = min(dia_ancora, ultimo_dia)
+    return date(ano, mes, dia)
+
+
+def avancar_data(data_inicio: date, periodicidade: str, passos: int) -> date:
+    dt_ini = _para_date(data_inicio)
+    per = _sem_acento(periodicidade)
+    if per in ("diario", "diaria", "dia"):
+        return dt_ini + timedelta(days=passos)
+    if per == "semanal":
+        return dt_ini + timedelta(days=7 * passos)
+    if per == "quinzenal":
+        return dt_ini + timedelta(days=15 * passos)
+    if per == "bimestral":
+        return _somar_meses(dt_ini, 2 * passos, dt_ini.day)
+    if per == "trimestral":
+        return _somar_meses(dt_ini, 3 * passos, dt_ini.day)
+    if per == "semestral":
+        return _somar_meses(dt_ini, 6 * passos, dt_ini.day)
+    if per == "anual":
+        return _somar_meses(dt_ini, 12 * passos, dt_ini.day)
+    return _somar_meses(dt_ini, passos, dt_ini.day)
+
+
+def _normalizar_tipo_ajuste(tipo: str) -> str:
+    t = _sem_acento(tipo)
+    if t in ("desconto", "abatimento", "deducao", "subtrair", "reducao", "-", "credito_cliente"):
+        return "desconto"
+    return "acrescimo"
 
 
 def calcular_evolucao_saldo(
-    valor_inicial: Decimal,
-    taxa_percentual: Decimal,
-    data_inicio: date,
+    valor_inicial,
+    taxa_percentual,
+    data_inicio,
     periodicidade: str,
-    pagamentos: list[dict],
-    data_referencia: date | None = None,
+    pagamentos: list[dict] | None = None,
+    data_referencia=None,
     ajustes: list[dict] | None = None,
 ) -> dict:
-    """
-    Calcula o saldo devedor atualizado até data_referencia,
-    capitalizando os juros por período (DIARIO, SEMANAL, MENSAL),
-    abatendo pagamentos e aplicando ajustes manuais (ACRESCIMO, DESCONTO, REDEFINIR).
-    """
-    if data_referencia is None:
-        data_referencia = date.today()
+    dt_ini = _para_date(data_inicio)
+    dt_ref = _para_date(data_referencia) if data_referencia is not None else date.today()
+    v_ini = arredondar(valor_inicial)
+    taxa = to_decimal(taxa_percentual)
 
-    taxa = Decimal(str(taxa_percentual)) / Decimal("100")
-    saldo = arredondar(Decimal(str(valor_inicial)))
-    total_juros = Decimal("0.00")
-    total_pago = Decimal("0.00")
-    total_ajustes = Decimal("0.00")
+    prox_primeira = avancar_data(dt_ini, periodicidade, 1)
+    if dt_ref < dt_ini:
+        juro_primeiro = arredondar(v_ini * taxa / Decimal("100"))
+        return {
+            "saldo_devedor": Decimal("0.00"),
+            "total_pago": Decimal("0.00"),
+            "total_juros_capitalizados": Decimal("0.00"),
+            "total_acrescimos": Decimal("0.00"),
+            "total_descontos": Decimal("0.00"),
+            "proxima_capitalizacao": prox_primeira,
+            "juro_proximo_periodo": juro_primeiro,
+            "ultimo_juro_data": None,
+            "ultimo_juro_valor": Decimal("0.00"),
+            "juro_pendente": Decimal("0.00"),
+            "data_cobranca": prox_primeira,
+            "valor_cobranca": juro_primeiro,
+            "situacao": "futuro",
+            "dias_atraso": 0,
+            "periodos_vencidos": 0,
+            "capitalizacoes": [],
+            "extrato": [],
+        }
 
-    pagamentos_ord = sorted(
-        [{"data": p["data"], "valor": arredondar(Decimal(str(p["valor"])))} for p in pagamentos],
-        key=lambda x: x["data"],
-    )
-    ajustes_ord = sorted(
-        [
-            {
-                "data": a["data"],
-                "tipo": str(a["tipo"]).strip().upper(),
-                "valor": arredondar(Decimal(str(a["valor"]))),
-                "motivo": (a.get("motivo") or "").strip(),
-            }
-            for a in (ajustes or [])
-        ],
-        key=lambda x: x["data"],
-    )
+    pags_norm = []
+    for p in pagamentos or []:
+        dt = _para_date(p["data"])
+        val = arredondar(p["valor"])
+        if dt <= dt_ref and val != 0:
+            pags_norm.append(
+                {
+                    "data": dt,
+                    "valor": val,
+                    "obs": str(p.get("observacao") or p.get("obs") or "").strip(),
+                    "id": p.get("id"),
+                }
+            )
 
-    idx_pag = 0
-    idx_aj = 0
+    ajs_norm = []
+    for a in ajustes or []:
+        dt = _para_date(a["data"])
+        val = arredondar(a["valor"])
+        if dt <= dt_ref and val != 0:
+            ajs_norm.append(
+                {
+                    "data": dt,
+                    "tipo": _normalizar_tipo_ajuste(a.get("tipo", "acrescimo")),
+                    "valor": abs(val),
+                    "motivo": str(a.get("motivo") or "").strip(),
+                    "id": a.get("id"),
+                }
+            )
 
-    extrato = [{
-        "data": data_inicio,
-        "evento": "Início do contrato",
-        "juro_periodo": Decimal("0.00"),
-        "valor_pago": Decimal("0.00"),
-        "ajuste_liquido": Decimal("0.00"),
-        "delta_saldo": saldo,
-        "saldo": saldo,
-    }]
-
-    proxima_cap = avancar_periodo(data_inicio, periodicidade)
-
+    caps_datas = set()
+    passo = 1
     while True:
-        candidatos = []
-        if proxima_cap <= data_referencia:
-            candidatos.append((proxima_cap, 1, "CAP"))
-        if idx_pag < len(pagamentos_ord) and pagamentos_ord[idx_pag]["data"] <= data_referencia:
-            candidatos.append((pagamentos_ord[idx_pag]["data"], 2, "PAG"))
-        if idx_aj < len(ajustes_ord) and ajustes_ord[idx_aj]["data"] <= data_referencia:
-            candidatos.append((ajustes_ord[idx_aj]["data"], 3, "AJ"))
-
-        if not candidatos:
+        dt_cap = avancar_data(dt_ini, periodicidade, passo)
+        if dt_cap > dt_ref:
+            proxima_capitalizacao = dt_cap
+            break
+        caps_datas.add(dt_cap)
+        passo += 1
+        if passo > 5000:
+            proxima_capitalizacao = dt_cap
             break
 
-        _, _, tipo_evento = min(candidatos, key=lambda x: (x[0], x[1]))
+    pags_por_data: dict[date, list[dict]] = {}
+    for p in pags_norm:
+        pags_por_data.setdefault(p["data"], []).append(p)
 
-        if tipo_evento == "CAP":
-            saldo_antes = saldo
-            juro = arredondar(saldo * taxa) if saldo > Decimal("0.00") else Decimal("0.00")
-            saldo = arredondar(saldo + juro)
-            delta = saldo - saldo_antes
-            total_juros += juro
-            extrato.append({
-                "data": proxima_cap,
-                "evento": f"Juro ({periodicidade.lower()})",
-                "juro_periodo": juro,
-                "valor_pago": Decimal("0.00"),
-                "ajuste_liquido": Decimal("0.00"),
-                "delta_saldo": delta,
-                "saldo": saldo,
-            })
-            proxima_cap = avancar_periodo(proxima_cap, periodicidade)
+    ajs_por_data: dict[date, list[dict]] = {}
+    for a in ajs_norm:
+        ajs_por_data.setdefault(a["data"], []).append(a)
 
-        elif tipo_evento == "PAG":
-            pag = pagamentos_ord[idx_pag]
-            idx_pag += 1
-            saldo_antes = saldo
-            saldo = arredondar(saldo - pag["valor"])
-            if saldo < Decimal("0.00"):
-                saldo = Decimal("0.00")
-            delta = saldo - saldo_antes
-            total_pago += pag["valor"]
-            extrato.append({
-                "data": pag["data"],
-                "evento": "Pagamento / Abate",
-                "juro_periodo": Decimal("0.00"),
-                "valor_pago": pag["valor"],
-                "ajuste_liquido": Decimal("0.00"),
-                "delta_saldo": delta,
-                "saldo": saldo,
-            })
+    todas_datas = sorted({dt_ini} | caps_datas | set(pags_por_data.keys()) | set(ajs_por_data.keys()))
 
-        else:  # AJ
-            aj = ajustes_ord[idx_aj]
-            idx_aj += 1
-            saldo_antes = saldo
+    saldo = Decimal("0.00")
+    total_pago = Decimal("0.00")
+    total_juros = Decimal("0.00")
+    total_acrescimos = Decimal("0.00")
+    total_descontos = Decimal("0.00")
+    periodos_vencidos = 0
+    ultimo_juro_data = None
+    ultimo_juro_valor = Decimal("0.00")
+    pago_desde_ultimo_juro = Decimal("0.00")
 
-            if aj["tipo"] == "ACRESCIMO":
-                saldo = arredondar(saldo + aj["valor"])
-                rotulo = "Ajuste (+ Acréscimo)"
-            elif aj["tipo"] == "DESCONTO":
-                saldo = arredondar(saldo - aj["valor"])
-                if saldo < Decimal("0.00"):
-                    saldo = Decimal("0.00")
-                rotulo = "Ajuste (- Desconto)"
-            elif aj["tipo"] == "REDEFINIR":
-                saldo = arredondar(aj["valor"])
-                if saldo < Decimal("0.00"):
-                    saldo = Decimal("0.00")
-                rotulo = "Saldo redefinido"
+    capitalizacoes = []
+    extrato = []
+
+    for dt in todas_datas:
+        if dt == dt_ini:
+            saldo = arredondar(saldo + v_ini)
+            extrato.append(
+                {
+                    "data": dt,
+                    "evento": "Início",
+                    "descricao": "Valor inicial liberado",
+                    "valor": v_ini,
+                    "saldo_apos": saldo,
+                    "tipo_evento": "inicio",
+                }
+            )
+
+        if dt in caps_datas and dt > dt_ini and saldo > _TOLERANCIA:
+            base = saldo
+            juro = arredondar(base * taxa / Decimal("100"))
+            if juro > 0:
+                saldo = arredondar(saldo + juro)
+                total_juros = arredondar(total_juros + juro)
+                periodos_vencidos += 1
+                ultimo_juro_data = dt
+                ultimo_juro_valor = juro
+                pago_desde_ultimo_juro = Decimal("0.00")
+                capitalizacoes.append(
+                    {
+                        "data": dt,
+                        "base": base,
+                        "juro": juro,
+                        "saldo_apos": saldo,
+                    }
+                )
+                extrato.append(
+                    {
+                        "data": dt,
+                        "evento": "Juro do período",
+                        "descricao": f"Taxa de {float(taxa):.2f}% sobre R$ {base:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+                        "valor": juro,
+                        "saldo_apos": saldo,
+                        "tipo_evento": "juros",
+                    }
+                )
+
+        for a in ajs_por_data.get(dt, []):
+            if a["tipo"] == "acrescimo":
+                saldo = arredondar(saldo + a["valor"])
+                total_acrescimos = arredondar(total_acrescimos + a["valor"])
+                extrato.append(
+                    {
+                        "data": dt,
+                        "evento": "Acréscimo",
+                        "descricao": a["motivo"] or "Ajuste de acréscimo",
+                        "valor": a["valor"],
+                        "saldo_apos": saldo,
+                        "tipo_evento": "acrescimo",
+                    }
+                )
             else:
-                raise ValueError(f"Tipo de ajuste inválido: {aj['tipo']}")
+                saldo = arredondar(saldo - a["valor"])
+                total_descontos = arredondar(total_descontos + a["valor"])
+                extrato.append(
+                    {
+                        "data": dt,
+                        "evento": "Desconto",
+                        "descricao": a["motivo"] or "Ajuste de desconto",
+                        "valor": -a["valor"],
+                        "saldo_apos": saldo,
+                        "tipo_evento": "desconto",
+                    }
+                )
 
-            delta = saldo - saldo_antes
-            total_ajustes += delta
-            evento = f"{rotulo}: {aj['motivo']}" if aj["motivo"] else rotulo
-            extrato.append({
-                "data": aj["data"],
-                "evento": evento,
-                "juro_periodo": Decimal("0.00"),
-                "valor_pago": Decimal("0.00"),
-                "ajuste_liquido": delta,
-                "delta_saldo": delta,
-                "saldo": saldo,
-            })
+        for p in pags_por_data.get(dt, []):
+            saldo = arredondar(saldo - p["valor"])
+            total_pago = arredondar(total_pago + p["valor"])
+            if ultimo_juro_data is not None and dt >= ultimo_juro_data:
+                pago_desde_ultimo_juro = arredondar(pago_desde_ultimo_juro + p["valor"])
+            extrato.append(
+                {
+                    "data": dt,
+                    "evento": "Pagamento",
+                    "descricao": p["obs"] or "Pagamento recebido",
+                    "valor": -p["valor"],
+                    "saldo_apos": saldo,
+                    "tipo_evento": "pagamento",
+                }
+            )
 
-    juro_proximo_periodo = arredondar(saldo * taxa) if saldo > Decimal("0.00") else Decimal("0.00")
+    if saldo <= _TOLERANCIA:
+        juro_proximo = Decimal("0.00")
+        juro_pendente = Decimal("0.00")
+        situacao = "quitado"
+        dias_atraso = 0
+        data_cobranca = proxima_capitalizacao
+        valor_cobranca = Decimal("0.00")
+    else:
+        juro_proximo = arredondar(saldo * taxa / Decimal("100"))
+        if ultimo_juro_data is not None and pago_desde_ultimo_juro + _TOLERANCIA < ultimo_juro_valor:
+            juro_pendente = arredondar(ultimo_juro_valor - pago_desde_ultimo_juro)
+            data_cobranca = ultimo_juro_data
+            valor_cobranca = juro_pendente
+            if ultimo_juro_data == dt_ref:
+                situacao = "hoje"
+                dias_atraso = 0
+            else:
+                situacao = "vencido"
+                dias_atraso = (dt_ref - ultimo_juro_data).days
+        else:
+            juro_pendente = Decimal("0.00")
+            data_cobranca = proxima_capitalizacao
+            valor_cobranca = juro_proximo
+            situacao = "em_dia"
+            dias_atraso = 0
 
     return {
         "saldo_devedor": saldo,
-        "total_juros": total_juros,
         "total_pago": total_pago,
-        "total_ajustes": total_ajustes,
-        "juro_proximo_periodo": juro_proximo_periodo,
-        "proxima_capitalizacao": proxima_cap,
+        "total_juros_capitalizados": total_juros,
+        "total_acrescimos": total_acrescimos,
+        "total_descontos": total_descontos,
+        "proxima_capitalizacao": proxima_capitalizacao,
+        "juro_proximo_periodo": juro_proximo,
+        "ultimo_juro_data": ultimo_juro_data,
+        "ultimo_juro_valor": ultimo_juro_valor,
+        "juro_pendente": juro_pendente,
+        "data_cobranca": data_cobranca,
+        "valor_cobranca": valor_cobranca,
+        "situacao": situacao,
+        "dias_atraso": dias_atraso,
+        "periodos_vencidos": periodos_vencidos,
+        "capitalizacoes": capitalizacoes,
         "extrato": extrato,
     }
