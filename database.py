@@ -6,41 +6,56 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
-    Text,
     create_engine,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 
-def _obter_database_url() -> str:
-    url = os.getenv("DATABASE_URL")
-    if not url:
-        try:
-            import streamlit as st
-            url = st.secrets.get("DATABASE_URL")
-        except Exception:
-            url = None
-    if not url:
-        return "sqlite:///mutuos.db"
-    url = str(url).strip()
+def _ler_database_url() -> str:
+    url = os.getenv("DATABASE_URL", "").strip()
+    if url:
+        return url
+
+    try:
+        import streamlit as st
+
+        if "DATABASE_URL" in st.secrets:
+            url_secret = str(st.secrets["DATABASE_URL"]).strip()
+            if url_secret:
+                return url_secret
+    except Exception:
+        pass
+
+    return "sqlite:///mutuos.db"
+
+
+def _normalizar_url(url: str) -> str:
     if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql://", 1)
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    if url.startswith("postgresql+psycopg2://"):
+        return "postgresql+psycopg://" + url[len("postgresql+psycopg2://") :]
     return url
 
 
-DATABASE_URL = _obter_database_url()
-_is_sqlite = DATABASE_URL.startswith("sqlite")
+DATABASE_URL = _normalizar_url(_ler_database_url())
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
-# pool_pre_ping + pool_recycle evitam erro de conexão ao acordar o banco no Neon
-_engine_kwargs = (
-    {"connect_args": {"check_same_thread": False}}
-    if _is_sqlite
-    else {"pool_pre_ping": True, "pool_recycle": 240}
-)
+_engine_kwargs = {"future": True}
+if IS_SQLITE:
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+else:
+    _engine_kwargs["pool_pre_ping"] = True
+    _engine_kwargs["pool_recycle"] = 300
 
 engine = create_engine(DATABASE_URL, **_engine_kwargs)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 Base = declarative_base()
+
+
+def is_postgres() -> bool:
+    return not IS_SQLITE
 
 
 class Cliente(Base):
@@ -48,16 +63,11 @@ class Cliente(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     nome = Column(String(200), nullable=False, index=True)
-    cpf_cnpj = Column(String(30), unique=True, nullable=True, index=True)
+    cpf_cnpj = Column(String(40), nullable=True)
     telefone = Column(String(40), nullable=True)
-    email = Column(String(200), nullable=True)
-    observacoes = Column(Text, nullable=True)
+    email = Column(String(160), nullable=True)
 
-    contratos = relationship(
-        "Contrato",
-        back_populates="cliente",
-        cascade="all, delete-orphan",
-    )
+    contratos = relationship("Contrato", back_populates="cliente")
 
 
 class Contrato(Base):
@@ -65,12 +75,11 @@ class Contrato(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=False, index=True)
-    descricao = Column(String(200), nullable=True)
+    descricao = Column(String(255), nullable=True)
     data_inicio = Column(Date, nullable=False)
     valor_inicial = Column(Numeric(14, 2), nullable=False)
-    taxa_juros = Column(Numeric(8, 4), nullable=False)
-    periodicidade = Column(String(20), nullable=False, default="MENSAL")
-    observacoes = Column(Text, nullable=True)
+    taxa_juros = Column(Numeric(10, 4), nullable=False)
+    periodicidade = Column(String(40), nullable=False, default="Mensal")
 
     cliente = relationship("Cliente", back_populates="contratos")
     pagamentos = relationship(
@@ -90,9 +99,9 @@ class Pagamento(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     contrato_id = Column(Integer, ForeignKey("contratos.id"), nullable=False, index=True)
-    data_pagamento = Column(Date, nullable=False)
+    data_pagamento = Column(Date, nullable=False, index=True)
     valor = Column(Numeric(14, 2), nullable=False)
-    observacao = Column(Text, nullable=True)
+    observacao = Column(String(255), nullable=True)
 
     contrato = relationship("Contrato", back_populates="pagamentos")
 
@@ -102,13 +111,13 @@ class AjusteSaldo(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     contrato_id = Column(Integer, ForeignKey("contratos.id"), nullable=False, index=True)
-    data_ajuste = Column(Date, nullable=False)
-    tipo = Column(String(20), nullable=False)
+    data_ajuste = Column(Date, nullable=False, index=True)
+    tipo = Column(String(30), nullable=False)
     valor = Column(Numeric(14, 2), nullable=False)
-    motivo = Column(Text, nullable=True)
+    motivo = Column(String(255), nullable=True)
 
     contrato = relationship("Contrato", back_populates="ajustes")
 
 
-def init_db():
+def init_db() -> None:
     Base.metadata.create_all(bind=engine)
