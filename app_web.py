@@ -1,0 +1,2682 @@
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import time
+import unicodedata
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from urllib.parse import quote
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+from sqlalchemy.orm import joinedload, selectinload
+
+from database import (
+    AjusteSaldo,
+    Cliente,
+    Contrato,
+    Pagamento,
+    SessionLocal,
+    init_db,
+    is_postgres,
+)
+from financeiro import (
+    PERIODICIDADES,
+    arredondar,
+    avancar_data,
+    calcular_evolucao_saldo,
+)
+
+# ------------------------------------------------------------------------------
+# Configuração inicial e CSS de alto contraste
+# ------------------------------------------------------------------------------
+st.set_page_config(
+    page_title="Gestor de Contratos",
+    page_icon="💼",
+    layout="wide",
+    initial_sidebar_state="auto",
+)
+
+st.markdown(
+    """
+<style>
+/* Fundo e tipografia principal */
+.stApp {
+    background-color: #F8FAFC !important;
+    color: #0F172A !important;
+}
+h1, h2, h3, h4, h5, p, li, label,
+[data-testid="stWidgetLabel"] p,
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li {
+    color: #0F172A;
+}
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p,
+small {
+    color: #475569 !important;
+}
+
+/* Barra lateral */
+section[data-testid="stSidebar"] {
+    background-color: #F1F5F9 !important;
+    border-right: 1px solid #CBD5E1 !important;
+}
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] span {
+    color: #0F172A !important;
+}
+
+/* Menu de abas principal (radio horizontal) */
+div[data-testid="stRadio"] > div[role="radiogroup"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 10px !important;
+    padding: 6px 10px !important;
+    gap: 8px !important;
+    flex-wrap: wrap !important;
+}
+div[data-testid="stRadio"] label {
+    background-color: #F8FAFC !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 8px !important;
+    padding: 6px 12px !important;
+    cursor: pointer !important;
+}
+div[data-testid="stRadio"] label:has(input:checked) {
+    background-color: #E6FFFA !important;
+    border-color: #0F766E !important;
+    font-weight: 700 !important;
+}
+div[data-testid="stRadio"] label p {
+    color: #0F172A !important;
+    font-size: 0.92rem !important;
+}
+
+/* Sub-abas internas (st.tabs) */
+div[data-testid="stTabs"] button[role="tab"] {
+    background-color: #F1F5F9 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 8px 8px 0 0 !important;
+    padding: 6px 12px !important;
+    margin-right: 4px !important;
+}
+div[data-testid="stTabs"] button[role="tab"] p {
+    color: #0F172A !important;
+    font-weight: 600 !important;
+    font-size: 0.88rem !important;
+}
+div[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+    background-color: #E6FFFA !important;
+    border-bottom: 2px solid #0F766E !important;
+}
+
+/* Cartões KPI */
+div[data-testid="stMetric"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 10px !important;
+    padding: 12px 14px !important;
+}
+div[data-testid="stMetricLabel"] p {
+    color: #475569 !important;
+    font-weight: 600 !important;
+    font-size: 0.84rem !important;
+}
+div[data-testid="stMetricValue"] div {
+    color: #0F172A !important;
+    font-weight: 700 !important;
+    font-size: 1.25rem !important;
+}
+div[data-testid="stMetricDelta"] div {
+    font-size: 0.82rem !important;
+    font-weight: 600 !important;
+}
+
+/* Expanders — corrige fundo escuro / letra ilegível */
+div[data-testid="stExpander"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 10px !important;
+    margin-bottom: 10px !important;
+}
+div[data-testid="stExpander"] details summary {
+    background-color: #E2E8F0 !important;
+    color: #0F172A !important;
+    border-radius: 8px !important;
+    padding: 10px 14px !important;
+    font-weight: 600 !important;
+}
+div[data-testid="stExpander"] details[open] summary {
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    border-bottom: 1px solid #CBD5E1 !important;
+}
+div[data-testid="stExpander"] details summary p,
+div[data-testid="stExpander"] details summary span,
+div[data-testid="stExpander"] details summary svg {
+    color: #0F172A !important;
+    fill: #0F172A !important;
+}
+div[data-testid="stExpanderDetails"] {
+    background-color: #FFFFFF !important;
+    padding: 12px !important;
+}
+
+/* Formulários e inputs — força fundo branco e letra escura */
+div[data-testid="stForm"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 10px !important;
+    padding: 14px !important;
+}
+div[data-baseweb="input"],
+div[data-baseweb="base-input"],
+div[data-baseweb="select"] > div,
+div[data-baseweb="textarea"],
+div[data-testid="stDateInput"] > div > div,
+div[data-testid="stDateInput"] input,
+div[data-testid="stTextInput"] input,
+div[data-testid="stNumberInput"] input,
+div[data-testid="stTextArea"] textarea {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+    -webkit-text-fill-color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+}
+div[data-baseweb="select"] span,
+div[data-baseweb="select"] svg {
+    color: #0F172A !important;
+    fill: #0F172A !important;
+}
+div[data-baseweb="tag"] {
+    background-color: #E6FFFA !important;
+    border: 1px solid #0F766E !important;
+    color: #0F172A !important;
+}
+input::placeholder,
+textarea::placeholder {
+    color: #64748B !important;
+    -webkit-text-fill-color: #64748B !important;
+}
+div[data-testid="stNumberInput"] button {
+    background-color: #F1F5F9 !important;
+    color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+}
+div[data-testid="stNumberInput"] button svg {
+    fill: #0F172A !important;
+}
+
+/* Dropdowns e calendários */
+div[data-baseweb="popover"],
+div[data-baseweb="menu"],
+ul[role="listbox"],
+div[data-baseweb="calendar"],
+div[data-baseweb="calendar"] * {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+}
+li[role="option"] {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+}
+li[role="option"]:hover,
+li[role="option"][aria-selected="true"] {
+    background-color: #E2E8F0 !important;
+    color: #0F172A !important;
+}
+
+/* Caixa de mensagem pronta (quebra de linha + fundo claro + botão copiar) */
+div[data-testid="stCodeBlock"],
+div[data-testid="stCode"] {
+    background-color: #F1F5F9 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 8px !important;
+}
+div[data-testid="stCodeBlock"] pre,
+div[data-testid="stCode"] pre,
+div[data-testid="stCode"] code {
+    background-color: #F1F5F9 !important;
+    color: #0F172A !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-x: hidden !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 0.94rem !important;
+    line-height: 1.5 !important;
+}
+div[data-testid="stCode"] button,
+div[data-testid="stCodeBlock"] button {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1px solid #CBD5E1 !important;
+    opacity: 1 !important;
+}
+div[data-testid="stCode"] button svg,
+div[data-testid="stCodeBlock"] button svg {
+    fill: #0F172A !important;
+    stroke: #0F172A !important;
+}
+
+/* Botões principais, secundários, download e WhatsApp */
+div[data-testid="stFormSubmitButton"] button,
+div[data-testid="stButton"] button[kind="primary"] {
+    background-color: #0F766E !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+}
+div[data-testid="stFormSubmitButton"] button p,
+div[data-testid="stButton"] button[kind="primary"] p,
+div[data-testid="stFormSubmitButton"] button span,
+div[data-testid="stButton"] button[kind="primary"] span {
+    color: #FFFFFF !important;
+}
+div[data-testid="stFormSubmitButton"] button:hover,
+div[data-testid="stButton"] button[kind="primary"]:hover {
+    background-color: #0D9488 !important;
+}
+
+div[data-testid="stButton"] button[kind="secondary"],
+div[data-testid="stDownloadButton"] button {
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1px solid #94A3B8 !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+}
+div[data-testid="stButton"] button[kind="secondary"]:hover,
+div[data-testid="stDownloadButton"] button:hover {
+    background-color: #F1F5F9 !important;
+}
+div[data-testid="stButton"] button[kind="secondary"] p,
+div[data-testid="stDownloadButton"] button p {
+    color: #0F172A !important;
+}
+
+div[data-testid="stLinkButton"] a {
+    background-color: #16A34A !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+    text-decoration: none !important;
+}
+div[data-testid="stLinkButton"] a:hover {
+    background-color: #15803D !important;
+}
+div[data-testid="stLinkButton"] a p,
+div[data-testid="stLinkButton"] a span {
+    color: #FFFFFF !important;
+}
+
+/* Alertas, checkboxes e info strip */
+div[data-testid="stAlert"] p,
+div[data-testid="stAlert"] div {
+    color: #0F172A !important;
+}
+div[data-testid="stCheckbox"] label p {
+    color: #0F172A !important;
+}
+.info-strip {
+    background-color: #F1F5F9;
+    border: 1px solid #CBD5E1;
+    border-left: 4px solid #0F766E;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    color: #0F172A;
+    font-size: 0.90rem;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+# ------------------------------------------------------------------------------
+# Utilitários gerais
+# ------------------------------------------------------------------------------
+def _get_config(chave: str, default: str = "") -> str:
+    try:
+        if chave in st.secrets:
+            val = str(st.secrets[chave]).strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    return os.getenv(chave, default).strip()
+
+
+def hoje_brasil() -> date:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/Fortaleza")).date()
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=-3))).date()
+
+
+def norm_busca(texto: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(texto or ""))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch)).strip().lower()
+
+
+def somente_digitos(texto: str) -> str:
+    return re.sub(r"\D", "", str(texto or ""))
+
+
+def fmt_brl(valor) -> str:
+    v = float(valor or 0)
+    sinal = "-" if v < 0 else ""
+    texto = f"{abs(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sinal}R$ {texto}"
+
+
+def fmt_taxa(valor) -> str:
+    return f"{float(valor or 0):.2f}".replace(".", ",") + "%"
+
+
+def fmt_endereco(cidade: str, rua: str) -> str:
+    partes = [p.strip() for p in (rua, cidade) if p and p.strip()]
+    return " — ".join(partes) if partes else "Sem endereço"
+
+
+def primeiro_nome(nome: str) -> str:
+    partes = (nome or "cliente").strip().split()
+    return partes[0] if partes else "cliente"
+
+
+def limpar_telefone_br(telefone: str) -> str:
+    digitos = somente_digitos(telefone)
+    if not digitos:
+        return ""
+    if len(digitos) in (10, 11):
+        digitos = "55" + digitos
+    return digitos
+
+
+def gerar_link_whatsapp(telefone: str, mensagem: str, modo: str = "Celular (App)") -> str:
+    tel = limpar_telefone_br(telefone)
+    texto_url = quote(mensagem, safe="")
+    if modo == "Desktop (Web)":
+        return f"https://web.whatsapp.com/send?phone={tel}&text={texto_url}" if tel else ""
+    return f"https://wa.me/{tel}?text={texto_url}" if tel else f"https://wa.me/?text={texto_url}"
+
+
+def match_texto(termo_raw: str, campos: list[str]) -> bool:
+    if not termo_raw:
+        return True
+    termo = norm_busca(termo_raw)
+    termo_dig = somente_digitos(termo_raw)
+    alvo = " ".join(norm_busca(c) for c in campos if c)
+    if termo in alvo:
+        return True
+    if termo_dig and len(termo_dig) >= 3:
+        alvo_dig = " ".join(somente_digitos(c) for c in campos if c)
+        if termo_dig in alvo_dig:
+            return True
+    return False
+
+
+# ------------------------------------------------------------------------------
+# Modelos de mensagem WhatsApp (sem "mútuo" e sem número do contrato)
+# ------------------------------------------------------------------------------
+def gerar_mensagem_novo_contrato(
+    nome_cliente: str,
+    valor_inicial,
+    taxa_percentual,
+    periodicidade: str,
+    data_inicio: date,
+    primeiro_vencimento: date,
+    juro_primeiro_periodo,
+    descricao: str = "",
+) -> str:
+    p_nome = primeiro_nome(nome_cliente)
+    linha_ref = f"• Referência: {descricao.strip()}\n" if descricao and descricao.strip() else ""
+    return (
+        f"Olá, {p_nome}! Tudo bem? ✅\n\n"
+        f"Seu contrato deu certo e já está registrado! Seguem as informações:\n\n"
+        f"{linha_ref}"
+        f"• Valor liberado: {fmt_brl(valor_inicial)}\n"
+        f"• Data de início: {data_inicio.strftime('%d/%m/%Y')}\n"
+        f"• Taxa de juros: {fmt_taxa(taxa_percentual)} ({periodicidade})\n"
+        f"• 1º vencimento: {primeiro_vencimento.strftime('%d/%m/%Y')}\n"
+        f"• Juro previsto no 1º período: {fmt_brl(juro_primeiro_periodo)}\n\n"
+        f"Qualquer dúvida, estou à disposição!"
+    )
+
+
+def gerar_mensagem_cobranca(
+    nome_cliente: str,
+    situacao: str,
+    data_cobranca: date,
+    valor_cobranca,
+    saldo_devedor,
+    modelo: str = "Automática (padrão)",
+    dias_atraso: int = 0,
+) -> str:
+    p_nome = primeiro_nome(nome_cliente)
+    dt_txt = data_cobranca.strftime("%d/%m/%Y")
+    juro_txt = fmt_brl(valor_cobranca)
+    saldo_txt = fmt_brl(saldo_devedor)
+
+    if modelo == "Pré-vencimento amigável":
+        return (
+            f"Olá, {p_nome}! Tudo bem?\n"
+            f"Só passando com antecedência para lembrar que no dia {dt_txt} vence o juro "
+            f"no valor de {juro_txt} (saldo atualizado: {saldo_txt}).\n"
+            f"Qualquer dúvida, me avise!"
+        )
+
+    if modelo == "Atraso / renegociação":
+        atraso_txt = f" ({dias_atraso} dia(s) de atraso)" if dias_atraso > 0 else ""
+        return (
+            f"Olá, {p_nome}. Tudo bem?\n"
+            f"Consta em aberto o valor de {juro_txt} referente ao vencimento de {dt_txt}{atraso_txt} "
+            f"(saldo atualizado: {saldo_txt}).\n"
+            f"Consegue me confirmar uma data para acerto ou conversarmos sobre a melhor forma de resolver?"
+        )
+
+    if situacao == "vencido":
+        return (
+            f"Olá, {p_nome}! Tudo bem? Passando para lembrar que o juro com vencimento "
+            f"em {dt_txt} está em aberto, no valor de {juro_txt} (saldo atualizado: {saldo_txt}). "
+            f"Qualquer dúvida, estou à disposição!"
+        )
+    if situacao == "hoje":
+        return (
+            f"Olá, {p_nome}! Tudo bem? Passando para lembrar que hoje ({dt_txt}) "
+            f"vence o juro no valor de {juro_txt} (saldo atualizado: {saldo_txt}). "
+            f"Qualquer dúvida, estou à disposição!"
+        )
+    return (
+        f"Olá, {p_nome}! Tudo bem? Passando para lembrar que o próximo juro vence "
+        f"em {dt_txt}, no valor de {juro_txt} (saldo atualizado: {saldo_txt}). "
+        f"Qualquer dúvida, estou à disposição!"
+    )
+
+
+def gerar_mensagem_comprovante(
+    nome_cliente: str,
+    valor_pago,
+    data_pagamento: date,
+    saldo_atualizado,
+    proximo_vencimento: date,
+    juro_proximo,
+) -> str:
+    p_nome = primeiro_nome(nome_cliente)
+    dt_txt = data_pagamento.strftime("%d/%m/%Y")
+    if float(saldo_atualizado) <= 0.005:
+        return (
+            f"Olá, {p_nome}! Tudo bem? ✅\n\n"
+            f"Confirmando o recebimento de {fmt_brl(valor_pago)} em {dt_txt}. "
+            f"Seu contrato está totalmente quitado. Muito obrigado!"
+        )
+    return (
+        f"Olá, {p_nome}! Tudo bem? ✅\n\n"
+        f"Confirmando o recebimento de {fmt_brl(valor_pago)} em {dt_txt}.\n"
+        f"• Saldo atualizado: {fmt_brl(saldo_atualizado)}\n"
+        f"• Próximo vencimento: {proximo_vencimento.strftime('%d/%m/%Y')} ({fmt_brl(juro_proximo)})\n\n"
+        f"Qualquer dúvida, estou à disposição!"
+    )
+
+
+def gerar_mensagem_extrato(
+    nome_cliente: str,
+    data_ref: date,
+    contrato: dict,
+    calc: dict,
+    incluir_ultimos: bool = False,
+) -> str:
+    p_nome = primeiro_nome(nome_cliente)
+    ref_linha = f"• Referência: {contrato['descricao']}\n" if contrato["descricao"] else ""
+    linhas = (
+        f"Olá, {p_nome}! Tudo bem?\n"
+        f"Segue o resumo atualizado do seu contrato em {data_ref.strftime('%d/%m/%Y')}:\n\n"
+        f"{ref_linha}"
+        f"• Valor inicial: {fmt_brl(contrato['valor_inicial'])}\n"
+        f"• Data de início: {contrato['data_inicio'].strftime('%d/%m/%Y')}\n"
+        f"• Taxa: {fmt_taxa(contrato['taxa_juros'])} ({contrato['periodicidade']})\n"
+        f"• Total pago até hoje: {fmt_brl(calc['total_pago'])}\n"
+        f"• Saldo atualizado: {fmt_brl(calc['saldo_devedor'])}\n"
+    )
+    if calc["situacao"] == "quitado":
+        linhas += "• Situação: Quitado ✅\n"
+    else:
+        linhas += (
+            f"• Próximo vencimento: {calc['data_cobranca'].strftime('%d/%m/%Y')} "
+            f"({fmt_brl(calc['valor_cobranca'])})\n"
+        )
+    if incluir_ultimos and calc["extrato"]:
+        linhas += "\nÚltimas movimentações:\n"
+        for e in calc["extrato"][-5:]:
+            linhas += f"  - {e['data'].strftime('%d/%m/%Y')} | {e['evento']}: {fmt_brl(e['valor'])} (saldo {fmt_brl(e['saldo_apos'])})\n"
+    return linhas + "\nQualquer dúvida, estou à disposição!"
+
+
+def gerar_mensagem_consolidada_cliente(nome_cliente: str, data_ref: date, contratos_abertos: list[dict]) -> str:
+    p_nome = primeiro_nome(nome_cliente)
+    saldo_total = sum((c["calc"]["saldo_devedor"] for c in contratos_abertos), Decimal("0.00"))
+    cobranca_total = sum((c["calc"]["valor_cobranca"] for c in contratos_abertos), Decimal("0.00"))
+    linhas = (
+        f"Olá, {p_nome}! Tudo bem?\n"
+        f"Segue a posição atualizada dos seus contratos em {data_ref.strftime('%d/%m/%Y')}:\n\n"
+    )
+    for c in contratos_abertos:
+        calc = c["calc"]
+        rotulo = c["descricao"] if c["descricao"] else f"Início em {c['data_inicio'].strftime('%d/%m/%Y')}"
+        status = "Vencido" if calc["situacao"] == "vencido" else ("Vence hoje" if calc["situacao"] == "hoje" else "Em aberto")
+        linhas += (
+            f"• {rotulo} ({status})\n"
+            f"  Vencimento: {calc['data_cobranca'].strftime('%d/%m/%Y')} — Juro: {fmt_brl(calc['valor_cobranca'])} | Saldo: {fmt_brl(calc['saldo_devedor'])}\n"
+        )
+    linhas += (
+        f"\n• Total em juros/vencimentos listados: {fmt_brl(cobranca_total)}\n"
+        f"• Saldo total atualizado: {fmt_brl(saldo_total)}\n\n"
+        f"Qualquer dúvida, estou à disposição!"
+    )
+    return linhas
+
+
+# ------------------------------------------------------------------------------
+# Autenticação com token HMAC (30 dias)
+# ------------------------------------------------------------------------------
+_APP_USER = _get_config("APP_USER")
+_APP_PASSWORD = _get_config("APP_PASSWORD")
+_HMAC_SECRET = (_get_config("APP_SECRET") or f"{_APP_USER}:{_APP_PASSWORD}:gestor-hmac").encode("utf-8")
+_TOKEN_TTL_SEG = 30 * 24 * 3600
+
+
+def _gerar_token(usuario: str) -> str:
+    exp = int(time.time()) + _TOKEN_TTL_SEG
+    payload = f"{usuario}|{exp}"
+    sig = hmac.new(_HMAC_SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def _validar_token(token: str, usuario_esperado: str) -> bool:
+    if not token or "." not in token or not usuario_esperado:
+        return False
+    try:
+        exp_str, sig_recebida = token.split(".", 1)
+        exp = int(exp_str)
+        if exp < int(time.time()):
+            return False
+        payload = f"{usuario_esperado}|{exp}"
+        sig_correta = hmac.new(_HMAC_SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig_recebida, sig_correta)
+    except Exception:
+        return False
+
+
+def _verificar_login() -> bool:
+    if not _APP_USER or not _APP_PASSWORD:
+        st.error(
+            "Configure `APP_USER` e `APP_PASSWORD` nos **Secrets** do Streamlit Cloud "
+            "(ou nas variáveis de ambiente) para liberar o acesso."
+        )
+        return False
+
+    if st.session_state.get("autenticado"):
+        return True
+
+    token_url = st.query_params.get("s", "")
+    if isinstance(token_url, list):
+        token_url = token_url[0] if token_url else ""
+    if token_url and _validar_token(token_url, _APP_USER):
+        st.session_state["autenticado"] = True
+        return True
+
+    _, col_centro, _ = st.columns([1, 1.3, 1])
+    with col_centro:
+        st.markdown("## 💼 Gestor de Contratos")
+        st.caption("Acesso restrito — informe suas credenciais.")
+        with st.form("form_login"):
+            usr = st.text_input("Usuário", autocomplete="username")
+            pwd = st.text_input("Senha", type="password", autocomplete="current-password")
+            manter = st.checkbox("Manter conectado neste aparelho (30 dias)", value=True)
+            entrar = st.form_submit_button("Entrar", use_container_width=True)
+
+        if entrar:
+            ok_user = hmac.compare_digest(usr.strip(), _APP_USER)
+            ok_pwd = hmac.compare_digest(pwd, _APP_PASSWORD)
+            if ok_user and ok_pwd:
+                st.session_state["autenticado"] = True
+                if manter:
+                    st.query_params["s"] = _gerar_token(_APP_USER)
+                st.rerun()
+            else:
+                st.error("Usuário ou senha incorretos.")
+    return False
+
+
+# ------------------------------------------------------------------------------
+# Banco de dados e carregamento em lote
+# ------------------------------------------------------------------------------
+@st.cache_resource
+def _garantir_tabelas() -> bool:
+    init_db()
+    return True
+
+
+def _carregar_carteira(data_ref: date) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    with SessionLocal() as db:
+        clientes_orm = db.query(Cliente).order_by(Cliente.nome.asc()).all()
+        contratos_orm = (
+            db.query(Contrato)
+            .options(
+                joinedload(Contrato.cliente),
+                selectinload(Contrato.pagamentos),
+                selectinload(Contrato.ajustes),
+            )
+            .order_by(Contrato.id.desc())
+            .all()
+        )
+
+        clientes = [
+            {
+                "id": cli.id,
+                "nome": cli.nome,
+                "cpf_cnpj": cli.cpf_cnpj or "",
+                "telefone": cli.telefone or "",
+                "email": cli.email or "",
+                "cidade": cli.cidade or "",
+                "rua": cli.rua or "",
+            }
+            for cli in clientes_orm
+        ]
+
+        contratos = []
+        todos_pagamentos = []
+        todos_ajustes = []
+
+        for c in contratos_orm:
+            pags = sorted(
+                [
+                    {
+                        "id": p.id,
+                        "contrato_id": c.id,
+                        "cliente_nome": c.cliente.nome,
+                        "data": p.data_pagamento,
+                        "valor": arredondar(p.valor),
+                        "observacao": p.observacao or "",
+                    }
+                    for p in c.pagamentos
+                ],
+                key=lambda x: (x["data"], x["id"]),
+            )
+            ajs = sorted(
+                [
+                    {
+                        "id": a.id,
+                        "contrato_id": c.id,
+                        "data": a.data_ajuste,
+                        "tipo": a.tipo,
+                        "valor": arredondar(a.valor),
+                        "motivo": a.motivo or "",
+                    }
+                    for a in c.ajustes
+                ],
+                key=lambda x: (x["data"], x["id"]),
+            )
+            calc = calcular_evolucao_saldo(
+                valor_inicial=c.valor_inicial,
+                taxa_percentual=c.taxa_juros,
+                data_inicio=c.data_inicio,
+                periodicidade=c.periodicidade,
+                pagamentos=pags,
+                data_referencia=data_ref,
+                ajustes=ajs,
+            )
+            contratos.append(
+                {
+                    "id": c.id,
+                    "cliente_id": c.cliente_id,
+                    "cliente_nome": c.cliente.nome,
+                    "cliente_cpf_cnpj": c.cliente.cpf_cnpj or "",
+                    "cliente_telefone": c.cliente.telefone or "",
+                    "cliente_email": c.cliente.email or "",
+                    "cliente_cidade": c.cliente.cidade or "",
+                    "cliente_rua": c.cliente.rua or "",
+                    "descricao": c.descricao or "",
+                    "data_inicio": c.data_inicio,
+                    "valor_inicial": arredondar(c.valor_inicial),
+                    "taxa_juros": Decimal(str(c.taxa_juros)),
+                    "periodicidade": c.periodicidade,
+                    "pagamentos": pags,
+                    "ajustes": ajs,
+                    "calc": calc,
+                }
+            )
+            todos_pagamentos.extend(pags)
+            todos_ajustes.extend(ajs)
+
+    return clientes, contratos, todos_pagamentos, todos_ajustes
+
+
+def _gerar_excel_backup(clientes: list[dict], contratos: list[dict], pagamentos: list[dict], ajustes: list[dict]) -> bytes:
+    buf = io.BytesIO()
+    resumo_rows = [
+        {
+            "ID": c["id"],
+            "Cliente": c["cliente_nome"],
+            "Referência": c["descricao"],
+            "Data Início": str(c["data_inicio"]),
+            "Valor Inicial": float(c["valor_inicial"]),
+            "Taxa (%)": float(c["taxa_juros"]),
+            "Periodicidade": c["periodicidade"],
+            "Total Pago": float(c["calc"]["total_pago"]),
+            "Juros Capitalizados": float(c["calc"]["total_juros_capitalizados"]),
+            "Saldo Atual": float(c["calc"]["saldo_devedor"]),
+            "Situação": c["calc"]["situacao"],
+            "Data Cobrança": str(c["calc"]["data_cobranca"]),
+            "Valor Cobrança": float(c["calc"]["valor_cobranca"]),
+        }
+        for c in contratos
+    ]
+    df_resumo = pd.DataFrame(resumo_rows) if resumo_rows else pd.DataFrame(columns=["ID", "Cliente", "Saldo Atual"])
+    df_cli = (
+        pd.DataFrame(clientes)
+        if clientes
+        else pd.DataFrame(columns=["id", "nome", "cpf_cnpj", "telefone", "email", "cidade", "rua"])
+    )
+    df_con = (
+        pd.DataFrame(
+            [
+                {
+                    "id": c["id"],
+                    "cliente_id": c["cliente_id"],
+                    "descricao": c["descricao"],
+                    "data_inicio": str(c["data_inicio"]),
+                    "valor_inicial": float(c["valor_inicial"]),
+                    "taxa_juros": float(c["taxa_juros"]),
+                    "periodicidade": c["periodicidade"],
+                }
+                for c in contratos
+            ]
+        )
+        if contratos
+        else pd.DataFrame(columns=["id", "cliente_id", "descricao", "data_inicio", "valor_inicial", "taxa_juros", "periodicidade"])
+    )
+    df_pag = (
+        pd.DataFrame(
+            [
+                {
+                    "id": p["id"],
+                    "contrato_id": p["contrato_id"],
+                    "data_pagamento": str(p["data"]),
+                    "valor": float(p["valor"]),
+                    "observacao": p["observacao"],
+                }
+                for p in pagamentos
+            ]
+        )
+        if pagamentos
+        else pd.DataFrame(columns=["id", "contrato_id", "data_pagamento", "valor", "observacao"])
+    )
+    df_aj = (
+        pd.DataFrame(
+            [
+                {
+                    "id": a["id"],
+                    "contrato_id": a["contrato_id"],
+                    "data_ajuste": str(a["data"]),
+                    "tipo": a["tipo"],
+                    "valor": float(a["valor"]),
+                    "motivo": a["motivo"],
+                }
+                for a in ajustes
+            ]
+        )
+        if ajustes
+        else pd.DataFrame(columns=["id", "contrato_id", "data_ajuste", "tipo", "valor", "motivo"])
+    )
+
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df_resumo.to_excel(writer, sheet_name="Resumo_Saldos", index=False)
+        df_cli.to_excel(writer, sheet_name="Clientes", index=False)
+        df_con.to_excel(writer, sheet_name="Contratos", index=False)
+        df_pag.to_excel(writer, sheet_name="Pagamentos", index=False)
+        df_aj.to_excel(writer, sheet_name="Ajustes", index=False)
+
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _gerar_json_backup(clientes: list[dict], contratos: list[dict], pagamentos: list[dict], ajustes: list[dict]) -> bytes:
+    payload = {
+        "gerado_em": datetime.now(timezone(timedelta(hours=-3))).isoformat(),
+        "clientes": clientes,
+        "contratos": [
+            {
+                "id": c["id"],
+                "cliente_id": c["cliente_id"],
+                "descricao": c["descricao"],
+                "data_inicio": str(c["data_inicio"]),
+                "valor_inicial": float(c["valor_inicial"]),
+                "taxa_juros": float(c["taxa_juros"]),
+                "periodicidade": c["periodicidade"],
+            }
+            for c in contratos
+        ],
+        "pagamentos": [
+            {
+                "id": p["id"],
+                "contrato_id": p["contrato_id"],
+                "data_pagamento": str(p["data"]),
+                "valor": float(p["valor"]),
+                "observacao": p["observacao"],
+            }
+            for p in pagamentos
+        ],
+        "ajustes": [
+            {
+                "id": a["id"],
+                "contrato_id": a["contrato_id"],
+                "data_ajuste": str(a["data"]),
+                "tipo": a["tipo"],
+                "valor": float(a["valor"]),
+                "motivo": a["motivo"],
+            }
+            for a in ajustes
+        ],
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+
+
+# ------------------------------------------------------------------------------
+# Callbacks de navegação e preenchimento rápido
+# ------------------------------------------------------------------------------
+def _set_prefill_baixa(cid: int, prefixo: str, valor: float, obs: str) -> None:
+    st.session_state[f"val_{prefixo}_{cid}"] = max(0.01, round(float(valor), 2))
+    st.session_state[f"obs_{prefixo}_{cid}"] = obs
+
+
+def _ir_para_contratos_cliente(cliente_id: int, contrato_id: int | None = None) -> None:
+    st.session_state["filtro_cliente_contrato"] = cliente_id
+    st.session_state["filtro_status_ir"] = "Todos"
+    st.session_state["busca_con_ir"] = str(contrato_id) if contrato_id else ""
+    st.session_state["ir_para_aba"] = "Contratos & Extratos"
+
+
+def _ir_para_clientes_busca(nome_cliente: str) -> None:
+    st.session_state["busca_cli_ir"] = nome_cliente
+    st.session_state["ir_para_aba"] = "Clientes"
+
+
+def _ir_para_novo_contrato(cliente_id: int, taxa: float | None = None, periodicidade: str | None = None) -> None:
+    st.session_state["preselecao_cliente_novo"] = cliente_id
+    if taxa is not None:
+        st.session_state["preselecao_taxa_nova"] = float(taxa)
+    if periodicidade is not None:
+        st.session_state["preselecao_per_nova"] = periodicidade
+    st.session_state["novo_con_ver"] = st.session_state.get("novo_con_ver", 0) + 1
+    st.session_state["ir_para_aba"] = "Novo Contrato"
+
+
+def _limpar_filtros_cob() -> None:
+    st.session_state["busca_cob"] = ""
+    st.session_state["filtro_cob"] = "Prioridade (vencidos, hoje e próx. 7d)"
+    st.session_state["filtro_cid_cob"] = "Todas"
+    st.session_state["filtro_per_cob"] = "Todas"
+    st.session_state["ordem_cob"] = "Mais urgentes (vencimento)"
+
+
+def _limpar_filtros_con() -> None:
+    st.session_state["sel_cli_contrato"] = 0
+    st.session_state["sel_status_con"] = "Todos"
+    st.session_state["filtro_cid_con"] = "Todas"
+    st.session_state["filtro_per_con"] = "Todas"
+    st.session_state["busca_con"] = ""
+    st.session_state["ordem_con"] = "Mais recentes (#ID)"
+
+
+def _limpar_filtros_cli() -> None:
+    st.session_state["busca_cli"] = ""
+    st.session_state["filtro_cid_cli"] = "Todas"
+    st.session_state["filtro_sit_cli"] = "Todos"
+    st.session_state["ordem_cli"] = "Nome (A–Z)"
+
+
+def _badge_situacao(calc: dict) -> str:
+    sit = calc["situacao"]
+    if sit == "quitado":
+        return "⚪ Quitado"
+    if sit == "vencido":
+        return f"🔴 Vencido ({calc['dias_atraso']}d)"
+    if sit == "hoje":
+        return "🟠 Vence hoje"
+    if sit == "futuro":
+        return "🔵 Futuro"
+    return "🟢 Em dia"
+
+
+def _render_banner_comprovante(modo_whatsapp: str) -> None:
+    comp = st.session_state.get("ultimo_comprovante_zap")
+    if not comp:
+        return
+    st.success("Pagamento registrado! Comprovante pronto para envio:")
+    st.code(comp["mensagem"], language=None)
+    link_comp = gerar_link_whatsapp(comp["telefone"], comp["mensagem"], modo_whatsapp)
+    cc1, cc2 = st.columns([2, 1])
+    with cc1:
+        if link_comp:
+            st.link_button("📲 Enviar comprovante no WhatsApp", link_comp, use_container_width=True)
+        else:
+            st.info("Cliente sem telefone cadastrado — copie a mensagem acima.")
+    with cc2:
+        if st.button("Fechar comprovante", key="fechar_comp_global", use_container_width=True):
+            st.session_state.pop("ultimo_comprovante_zap", None)
+            st.rerun()
+    st.divider()
+
+
+def _registrar_pagamento_e_gerar_comprovante(
+    c: dict,
+    dt_pag: date,
+    val_pag: float,
+    obs_pag: str,
+    data_ref: date,
+) -> None:
+    valor_dec = arredondar(val_pag)
+    obs_final = obs_pag.strip() or "Pagamento recebido"
+    with SessionLocal() as db:
+        db.add(
+            Pagamento(
+                contrato_id=c["id"],
+                data_pagamento=dt_pag,
+                valor=valor_dec,
+                observacao=obs_final,
+            )
+        )
+        db.commit()
+
+    novos_pags = c["pagamentos"] + [{"data": dt_pag, "valor": valor_dec, "obs": obs_final}]
+    novo_calc = calcular_evolucao_saldo(
+        valor_inicial=c["valor_inicial"],
+        taxa_percentual=c["taxa_juros"],
+        data_inicio=c["data_inicio"],
+        periodicidade=c["periodicidade"],
+        pagamentos=novos_pags,
+        data_referencia=max(data_ref, dt_pag),
+        ajustes=c["ajustes"],
+    )
+    msg_comp = gerar_mensagem_comprovante(
+        nome_cliente=c["cliente_nome"],
+        valor_pago=valor_dec,
+        data_pagamento=dt_pag,
+        saldo_atualizado=novo_calc["saldo_devedor"],
+        proximo_vencimento=novo_calc["data_cobranca"],
+        juro_proximo=novo_calc["valor_cobranca"],
+    )
+    st.session_state["ultimo_comprovante_zap"] = {
+        "telefone": c["cliente_telefone"],
+        "mensagem": msg_comp,
+    }
+
+
+def _opcoes_cidades(clientes: list[dict]) -> list[str]:
+    cidades = sorted({cli["cidade"].strip() for cli in clientes if cli["cidade"].strip()}, key=norm_busca)
+    tem_sem = any(not cli["cidade"].strip() for cli in clientes)
+    opcoes = ["Todas"] + cidades
+    if tem_sem:
+        opcoes.append("Sem cidade")
+    return opcoes
+
+
+def _match_cidade(cidade_cli: str, filtro_cidade: str) -> bool:
+    if filtro_cidade == "Todas":
+        return True
+    if filtro_cidade == "Sem cidade":
+        return not (cidade_cli or "").strip()
+    return (cidade_cli or "").strip() == filtro_cidade
+
+
+# ------------------------------------------------------------------------------
+# Execução principal
+# ------------------------------------------------------------------------------
+if not _verificar_login():
+    st.stop()
+
+_garantir_tabelas()
+hoje = hoje_brasil()
+
+ABAS = [
+    "Cobranças",
+    "Contratos & Extratos",
+    "Clientes",
+    "Novo Contrato",
+    "BI & Backup",
+]
+
+if "ir_para_aba" in st.session_state:
+    destino = st.session_state.pop("ir_para_aba")
+    if destino in ABAS:
+        st.session_state["aba_ativa"] = destino
+
+if "aba_ativa" not in st.session_state:
+    st.session_state["aba_ativa"] = ABAS[0]
+
+# Barra lateral
+with st.sidebar:
+    st.markdown("### 💼 Gestor de Contratos")
+    data_ref = st.date_input("Data de referência", value=hoje, format="DD/MM/YYYY")
+    modo_whatsapp = st.radio(
+        "Abrir WhatsApp em:",
+        options=["Celular (App)", "Desktop (Web)"],
+        index=0,
+    )
+    st.caption(
+        "Banco ativo: **Nuvem (PostgreSQL)**"
+        if is_postgres()
+        else "Banco ativo: **Local (SQLite)**"
+    )
+    if st.button("🔄 Sincronizar dados", use_container_width=True):
+        st.rerun()
+    st.divider()
+    if st.button("Sair", use_container_width=True):
+        st.query_params.pop("s", None)
+        st.session_state["autenticado"] = False
+        st.rerun()
+
+clientes, contratos, todos_pagamentos, todos_ajustes = _carregar_carteira(data_ref)
+ativos = [c for c in contratos if c["calc"]["situacao"] != "quitado"]
+opcoes_cid = _opcoes_cidades(clientes)
+
+st.title("Gestor de Contratos")
+aba = st.radio(
+    "Navegação",
+    options=ABAS,
+    horizontal=True,
+    label_visibility="collapsed",
+    key="aba_ativa",
+)
+
+# ------------------------------------------------------------------------------
+# ABA 1: COBRANÇAS & FILA DO DIA
+# ------------------------------------------------------------------------------
+if aba == "Cobranças":
+    _render_banner_comprovante(modo_whatsapp)
+
+    vencidos = [c for c in ativos if c["calc"]["situacao"] == "vencido"]
+    vence_hoje = [c for c in ativos if c["calc"]["situacao"] == "hoje"]
+    prox_7 = [
+        c
+        for c in ativos
+        if c["calc"]["situacao"] in ("em_dia", "futuro")
+        and 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 7
+    ]
+    prox_30 = [
+        c
+        for c in ativos
+        if c["calc"]["situacao"] in ("em_dia", "futuro")
+        and 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 30
+    ]
+    maior_atraso = max((c["calc"]["dias_atraso"] for c in vencidos), default=0)
+    saldo_total = sum((c["calc"]["saldo_devedor"] for c in ativos), Decimal("0.00"))
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric(
+        "Vencidos",
+        fmt_brl(sum(c["calc"]["valor_cobranca"] for c in vencidos)),
+        f"{len(vencidos)} contrato(s) · máx {maior_atraso}d" if vencidos else "0 em atraso",
+        delta_color="inverse" if vencidos else "off",
+    )
+    k2.metric(
+        "Vence hoje",
+        fmt_brl(sum(c["calc"]["valor_cobranca"] for c in vence_hoje)),
+        f"{len(vence_hoje)} contrato(s)",
+        delta_color="off",
+    )
+    k3.metric(
+        "Próx. 7 dias",
+        fmt_brl(sum(c["calc"]["valor_cobranca"] for c in prox_7)),
+        f"{len(prox_7)} contrato(s)",
+        delta_color="off",
+    )
+    k4.metric(
+        "Próx. 30 dias",
+        fmt_brl(sum(c["calc"]["valor_cobranca"] for c in prox_30)),
+        f"{len(prox_30)} contrato(s)",
+        delta_color="off",
+    )
+    k5.metric("Saldo em aberto", fmt_brl(saldo_total), f"{len(ativos)} ativo(s)", delta_color="off")
+
+    # Barra de busca e filtros da cobrança
+    if st.session_state.get("filtro_cid_cob") not in opcoes_cid:
+        st.session_state["filtro_cid_cob"] = "Todas"
+
+    fc1, fc2, fc3 = st.columns([2.2, 1.8, 1.2])
+    with fc1:
+        busca_cob = st.text_input(
+            "Pesquisar na fila",
+            placeholder="Nome, CPF/CNPJ, telefone, cidade, rua, referência ou #ID...",
+            key="busca_cob",
+        ).strip()
+    with fc2:
+        filtro_cob = st.selectbox(
+            "Situação / Prazo",
+            [
+                "Prioridade (vencidos, hoje e próx. 7d)",
+                "Somente vencidos",
+                "Atraso > 30 dias",
+                "Vence hoje",
+                "Próx. 3 dias",
+                "Próx. 7 dias",
+                "Próx. 15 dias",
+                "Próx. 30 dias",
+                "Todos em aberto",
+            ],
+            key="filtro_cob",
+        )
+    with fc3:
+        filtro_cid_cob = st.selectbox("Cidade", opcoes_cid, key="filtro_cid_cob")
+
+    fc4, fc5, fc6, fc7 = st.columns([1.2, 1.6, 1.3, 0.9])
+    with fc4:
+        filtro_per_cob = st.selectbox("Periodicidade", ["Todas"] + PERIODICIDADES, key="filtro_per_cob")
+    with fc5:
+        ordem_cob = st.selectbox(
+            "Ordenar por",
+            [
+                "Mais urgentes (vencimento)",
+                "Maior valor a cobrar",
+                "Maior saldo devedor",
+                "Rota (Cidade / Rua)",
+                "Nome do cliente (A–Z)",
+            ],
+            key="ordem_cob",
+        )
+    with fc6:
+        visao_cob = st.radio(
+            "Visualização",
+            ["Cards", "Agenda (tabela)"],
+            horizontal=True,
+            key="visao_cob",
+        )
+    with fc7:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.button("Limpar", key="limpar_cob", on_click=_limpar_filtros_cob, use_container_width=True)
+
+    # Aplicação dos filtros
+    lista_cob = ativos
+    if filtro_cob == "Prioridade (vencidos, hoje e próx. 7d)":
+        lista_cob = [
+            c
+            for c in lista_cob
+            if c["calc"]["situacao"] in ("vencido", "hoje")
+            or 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 7
+        ]
+    elif filtro_cob == "Somente vencidos":
+        lista_cob = vencidos
+    elif filtro_cob == "Atraso > 30 dias":
+        lista_cob = [c for c in vencidos if c["calc"]["dias_atraso"] > 30]
+    elif filtro_cob == "Vence hoje":
+        lista_cob = vence_hoje
+    elif filtro_cob == "Próx. 3 dias":
+        lista_cob = [c for c in lista_cob if c["calc"]["situacao"] in ("em_dia", "futuro") and 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 3]
+    elif filtro_cob == "Próx. 7 dias":
+        lista_cob = prox_7
+    elif filtro_cob == "Próx. 15 dias":
+        lista_cob = [c for c in lista_cob if c["calc"]["situacao"] in ("em_dia", "futuro") and 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 15]
+    elif filtro_cob == "Próx. 30 dias":
+        lista_cob = prox_30
+
+    lista_cob = [c for c in lista_cob if _match_cidade(c["cliente_cidade"], filtro_cid_cob)]
+    if filtro_per_cob != "Todas":
+        lista_cob = [c for c in lista_cob if c["periodicidade"] == filtro_per_cob]
+    if busca_cob:
+        lista_cob = [
+            c
+            for c in lista_cob
+            if match_texto(
+                busca_cob,
+                [
+                    c["cliente_nome"],
+                    c["cliente_cpf_cnpj"],
+                    c["cliente_telefone"],
+                    c["cliente_cidade"],
+                    c["cliente_rua"],
+                    c["descricao"],
+                    str(c["id"]),
+                ],
+            )
+        ]
+
+    # Ordenação
+    ordem_sit = {"vencido": 0, "hoje": 1, "em_dia": 2, "futuro": 3}
+    if ordem_cob == "Mais urgentes (vencimento)":
+        lista_cob = sorted(lista_cob, key=lambda c: (ordem_sit.get(c["calc"]["situacao"], 9), c["calc"]["data_cobranca"], c["id"]))
+    elif ordem_cob == "Maior valor a cobrar":
+        lista_cob = sorted(lista_cob, key=lambda c: (-float(c["calc"]["valor_cobranca"]), c["calc"]["data_cobranca"]))
+    elif ordem_cob == "Maior saldo devedor":
+        lista_cob = sorted(lista_cob, key=lambda c: (-float(c["calc"]["saldo_devedor"]), c["calc"]["data_cobranca"]))
+    elif ordem_cob == "Rota (Cidade / Rua)":
+        lista_cob = sorted(lista_cob, key=lambda c: (norm_busca(c["cliente_cidade"]) or "zzz", norm_busca(c["cliente_rua"]) or "zzz", norm_busca(c["cliente_nome"])))
+    else:
+        lista_cob = sorted(lista_cob, key=lambda c: (norm_busca(c["cliente_nome"]), c["calc"]["data_cobranca"]))
+
+    total_cob_filtro = sum((c["calc"]["valor_cobranca"] for c in lista_cob), Decimal("0.00"))
+    saldo_cob_filtro = sum((c["calc"]["saldo_devedor"] for c in lista_cob), Decimal("0.00"))
+    st.markdown(
+        f"<div class='info-strip'>Exibindo <b>{len(lista_cob)}</b> contrato(s) · "
+        f"Total em cobrança no filtro: <b>{fmt_brl(total_cob_filtro)}</b> · "
+        f"Saldo somado: <b>{fmt_brl(saldo_cob_filtro)}</b></div>",
+        unsafe_allow_html=True,
+    )
+
+    if not lista_cob:
+        st.info("Nenhum contrato em aberto para esse filtro.")
+    else:
+        # Lista resumida para rota / anotações
+        with st.expander("📋 Lista resumida da fila atual (para rota ou anotações)", expanded=False):
+            linhas_rota = []
+            for c in lista_cob:
+                calc = c["calc"]
+                end_txt = fmt_endereco(c["cliente_cidade"], c["cliente_rua"])
+                tel_txt = c["cliente_telefone"] or "sem tel."
+                sit_txt = f"Atraso {calc['dias_atraso']}d" if calc["situacao"] == "vencido" else ("Hoje" if calc["situacao"] == "hoje" else calc["data_cobranca"].strftime("%d/%m/%Y"))
+                linhas_rota.append(
+                    f"• {c['cliente_nome']} ({tel_txt}) | {end_txt} | "
+                    f"{sit_txt} | Cobrar: {fmt_brl(calc['valor_cobranca'])} | Saldo: {fmt_brl(calc['saldo_devedor'])}"
+                )
+            st.code("\n".join(linhas_rota), language=None)
+
+        if visao_cob == "Agenda (tabela)":
+            df_agenda = pd.DataFrame(
+                [
+                    {
+                        "#ID": c["id"],
+                        "Situação": _badge_situacao(c["calc"]),
+                        "Cliente": c["cliente_nome"],
+                        "Telefone": c["cliente_telefone"] or "—",
+                        "Cidade": c["cliente_cidade"] or "—",
+                        "Rua": c["cliente_rua"] or "—",
+                        "Vencimento": c["calc"]["data_cobranca"].strftime("%d/%m/%Y"),
+                        "Atraso (d)": c["calc"]["dias_atraso"],
+                        "Valor cobrar (R$)": float(c["calc"]["valor_cobranca"]),
+                        "Saldo (R$)": float(c["calc"]["saldo_devedor"]),
+                        "Periodicidade": c["periodicidade"],
+                        "Referência": c["descricao"] or "—",
+                    }
+                    for c in lista_cob
+                ]
+            )
+            st.dataframe(
+                df_agenda,
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Valor cobrar (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Saldo (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                },
+            )
+            st.caption("Mude para **Cards** acima para disparar WhatsApp e registrar baixas.")
+        else:
+            for c in lista_cob:
+                calc = c["calc"]
+                badge = _badge_situacao(calc)
+                ref_txt = f" — {c['descricao']}" if c["descricao"] else ""
+                cid_txt = f" · {c['cliente_cidade']}" if c["cliente_cidade"] else ""
+                titulo = (
+                    f"{badge} | #{c['id']} {c['cliente_nome']}{cid_txt}{ref_txt} "
+                    f"| Cobrar: {fmt_brl(calc['valor_cobranca'])} ({calc['data_cobranca'].strftime('%d/%m')}) "
+                    f"| Saldo: {fmt_brl(calc['saldo_devedor'])}"
+                )
+                abrir_padrao = calc["situacao"] in ("vencido", "hoje") and len(lista_cob) <= 5
+
+                with st.expander(titulo, expanded=abrir_padrao):
+                    st.caption(
+                        f"📍 **Endereço:** {fmt_endereco(c['cliente_cidade'], c['cliente_rua'])}  |  "
+                        f"📞 **Tel.:** {c['cliente_telefone'] or 'não informado'}  |  "
+                        f"Taxa: {fmt_taxa(c['taxa_juros'])} ({c['periodicidade']})  |  "
+                        f"Próx. ciclo: {calc['proxima_capitalizacao'].strftime('%d/%m/%Y')}"
+                    )
+
+                    mc1, mc2 = st.columns([2, 1])
+                    with mc1:
+                        modelo_padrao = 2 if calc["situacao"] == "vencido" and calc["dias_atraso"] >= 7 else 0
+                        modelo_msg = st.selectbox(
+                            "Modelo da mensagem WhatsApp",
+                            ["Automática (padrão)", "Pré-vencimento amigável", "Atraso / renegociação"],
+                            index=modelo_padrao,
+                            key=f"mod_msg_{c['id']}",
+                        )
+                    with mc2:
+                        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                        ac_b1, ac_b2 = st.columns(2)
+                        ac_b1.button(
+                            "📄 Extrato",
+                            key=f"cob_ext_{c['id']}",
+                            on_click=_ir_para_contratos_cliente,
+                            args=(c["cliente_id"], c["id"]),
+                            use_container_width=True,
+                        )
+                        ac_b2.button(
+                            "👤 Cliente",
+                            key=f"cob_cli_{c['id']}",
+                            on_click=_ir_para_clientes_busca,
+                            args=(c["cliente_nome"],),
+                            use_container_width=True,
+                        )
+
+                    msg_cob = gerar_mensagem_cobranca(
+                        nome_cliente=c["cliente_nome"],
+                        situacao=calc["situacao"],
+                        data_cobranca=calc["data_cobranca"],
+                        valor_cobranca=calc["valor_cobranca"],
+                        saldo_devedor=calc["saldo_devedor"],
+                        modelo=modelo_msg,
+                        dias_atraso=calc["dias_atraso"],
+                    )
+                    st.code(msg_cob, language=None)
+
+                    link_zap = gerar_link_whatsapp(c["cliente_telefone"], msg_cob, modo_whatsapp)
+                    col_z1, col_z2, col_z3, col_z4 = st.columns([2, 1, 0.9, 1])
+                    with col_z1:
+                        if link_zap:
+                            st.link_button("📲 Enviar no WhatsApp", link_zap, use_container_width=True)
+                        else:
+                            st.caption("Sem telefone válido — cadastre na aba Clientes.")
+                    with col_z2:
+                        st.button(
+                            "Preencher juro",
+                            key=f"btn_juro_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(
+                                c["id"],
+                                "cob",
+                                float(calc["valor_cobranca"]),
+                                f"Juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}",
+                            ),
+                            use_container_width=True,
+                        )
+                    with col_z3:
+                        st.button(
+                            "50% juro",
+                            key=f"btn_meio_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(
+                                c["id"],
+                                "cob",
+                                float(calc["valor_cobranca"]) / 2.0,
+                                f"Parcial juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}",
+                            ),
+                            use_container_width=True,
+                        )
+                    with col_z4:
+                        st.button(
+                            "Quitar total",
+                            key=f"btn_quit_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(
+                                c["id"],
+                                "cob",
+                                float(calc["saldo_devedor"]),
+                                "Quitação integral",
+                            ),
+                            use_container_width=True,
+                        )
+
+                    chave_val = f"val_cob_{c['id']}"
+                    chave_obs = f"obs_cob_{c['id']}"
+                    if chave_val not in st.session_state:
+                        default_v = float(calc["valor_cobranca"]) if float(calc["valor_cobranca"]) > 0 else float(calc["saldo_devedor"])
+                        st.session_state[chave_val] = max(0.01, round(default_v, 2))
+                    if chave_obs not in st.session_state:
+                        st.session_state[chave_obs] = f"Juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}"
+
+                    with st.form(f"form_baixa_cob_{c['id']}"):
+                        b1, b2, b3, b4 = st.columns([1.2, 1.2, 2.2, 1.2])
+                        with b1:
+                            dt_pag = st.date_input("Data do pagamento", value=data_ref, format="DD/MM/YYYY", key=f"dt_cob_{c['id']}")
+                        with b2:
+                            val_pag = st.number_input("Valor pago (R$)", min_value=0.01, step=10.0, format="%.2f", key=chave_val)
+                        with b3:
+                            obs_pag = st.text_input("Observação (ex.: Pix, Dinheiro)", key=chave_obs)
+                        with b4:
+                            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                            ok_baixa = st.form_submit_button("Registrar baixa", use_container_width=True)
+
+                    if ok_baixa:
+                        _registrar_pagamento_e_gerar_comprovante(c, dt_pag, val_pag, obs_pag, data_ref)
+                        st.session_state.pop(chave_val, None)
+                        st.session_state.pop(chave_obs, None)
+                        st.rerun()
+
+
+# ------------------------------------------------------------------------------
+# ABA 2: CONTRATOS & EXTRATOS
+# ------------------------------------------------------------------------------
+elif aba == "Contratos & Extratos":
+    _render_banner_comprovante(modo_whatsapp)
+
+    opcoes_cli = {0: "Todos os clientes"}
+    for cli in clientes:
+        suf = f" — {cli['cidade']}" if cli["cidade"] else ""
+        opcoes_cli[cli["id"]] = f"{cli['nome']}{suf}"
+
+    cli_pre = st.session_state.pop("filtro_cliente_contrato", None)
+    if cli_pre in opcoes_cli:
+        st.session_state["sel_cli_contrato"] = cli_pre
+    if st.session_state.get("sel_cli_contrato") not in opcoes_cli:
+        st.session_state["sel_cli_contrato"] = 0
+
+    status_pre = st.session_state.pop("filtro_status_ir", None)
+    if status_pre:
+        st.session_state["sel_status_con"] = status_pre
+
+    busca_pre = st.session_state.pop("busca_con_ir", None)
+    if busca_pre is not None:
+        st.session_state["busca_con"] = busca_pre
+
+    if st.session_state.get("filtro_cid_con") not in opcoes_cid:
+        st.session_state["filtro_cid_con"] = "Todas"
+
+    f1, f2, f3, f4 = st.columns([2, 1.3, 1.3, 1.6])
+    with f1:
+        cli_filtro_id = st.selectbox(
+            "Cliente",
+            options=list(opcoes_cli.keys()),
+            format_func=lambda cid: opcoes_cli[cid],
+            key="sel_cli_contrato",
+        )
+    with f2:
+        status_filtro = st.selectbox(
+            "Situação",
+            ["Todos", "Em aberto", "Vencidos", "Vence hoje", "Em dia", "Quitados"],
+            key="sel_status_con",
+        )
+    with f3:
+        filtro_cid_con = st.selectbox("Cidade", opcoes_cid, key="filtro_cid_con")
+    with f4:
+        busca_con = st.text_input(
+            "Pesquisa rápida",
+            placeholder="Nome, rua, CPF, tel., ref. ou #ID...",
+            key="busca_con",
+        ).strip()
+
+    f5, f6, f7, f8 = st.columns([1.3, 1.6, 1.4, 0.9])
+    with f5:
+        filtro_per_con = st.selectbox("Periodicidade", ["Todas"] + PERIODICIDADES, key="filtro_per_con")
+    with f6:
+        ordem_con = st.selectbox(
+            "Ordenar por",
+            [
+                "Mais recentes (#ID)",
+                "Maior saldo atual",
+                "Menor saldo atual",
+                "Próximo vencimento",
+                "Maior atraso",
+                "Nome do cliente (A–Z)",
+                "Data de início (mais antiga)",
+            ],
+            key="ordem_con",
+        )
+    with f7:
+        visao_con = st.radio(
+            "Visualização",
+            ["Cards", "Tabela geral"],
+            horizontal=True,
+            key="visao_con",
+        )
+    with f8:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.button("Limpar", key="limpar_con", on_click=_limpar_filtros_con, use_container_width=True)
+
+    filtrados = contratos
+    if cli_filtro_id != 0:
+        filtrados = [c for c in filtrados if c["cliente_id"] == cli_filtro_id]
+    if status_filtro == "Em aberto":
+        filtrados = [c for c in filtrados if c["calc"]["situacao"] != "quitado"]
+    elif status_filtro == "Vencidos":
+        filtrados = [c for c in filtrados if c["calc"]["situacao"] == "vencido"]
+    elif status_filtro == "Vence hoje":
+        filtrados = [c for c in filtrados if c["calc"]["situacao"] == "hoje"]
+    elif status_filtro == "Em dia":
+        filtrados = [c for c in filtrados if c["calc"]["situacao"] in ("em_dia", "futuro")]
+    elif status_filtro == "Quitados":
+        filtrados = [c for c in filtrados if c["calc"]["situacao"] == "quitado"]
+
+    filtrados = [c for c in filtrados if _match_cidade(c["cliente_cidade"], filtro_cid_con)]
+    if filtro_per_con != "Todas":
+        filtrados = [c for c in filtrados if c["periodicidade"] == filtro_per_con]
+    if busca_con:
+        filtrados = [
+            c
+            for c in filtrados
+            if match_texto(
+                busca_con,
+                [
+                    c["cliente_nome"],
+                    c["cliente_cpf_cnpj"],
+                    c["cliente_telefone"],
+                    c["cliente_cidade"],
+                    c["cliente_rua"],
+                    c["descricao"],
+                    str(c["id"]),
+                ],
+            )
+        ]
+
+    # Ordenação
+    if ordem_con == "Mais recentes (#ID)":
+        filtrados = sorted(filtrados, key=lambda c: -c["id"])
+    elif ordem_con == "Maior saldo atual":
+        filtrados = sorted(filtrados, key=lambda c: -float(c["calc"]["saldo_devedor"]))
+    elif ordem_con == "Menor saldo atual":
+        filtrados = sorted(filtrados, key=lambda c: float(c["calc"]["saldo_devedor"]))
+    elif ordem_con == "Próximo vencimento":
+        filtrados = sorted(filtrados, key=lambda c: (1 if c["calc"]["situacao"] == "quitado" else 0, c["calc"]["data_cobranca"]))
+    elif ordem_con == "Maior atraso":
+        filtrados = sorted(filtrados, key=lambda c: (-c["calc"]["dias_atraso"], -float(c["calc"]["saldo_devedor"])))
+    elif ordem_con == "Nome do cliente (A–Z)":
+        filtrados = sorted(filtrados, key=lambda c: (norm_busca(c["cliente_nome"]), -c["id"]))
+    else:
+        filtrados = sorted(filtrados, key=lambda c: c["data_inicio"])
+
+    soma_ini = sum((c["valor_inicial"] for c in filtrados), Decimal("0.00"))
+    soma_pago = sum((c["calc"]["total_pago"] for c in filtrados), Decimal("0.00"))
+    soma_juros = sum((c["calc"]["total_juros_capitalizados"] for c in filtrados), Decimal("0.00"))
+    soma_saldo = sum((c["calc"]["saldo_devedor"] for c in filtrados), Decimal("0.00"))
+    st.markdown(
+        f"<div class='info-strip'><b>{len(filtrados)}</b> contrato(s) · "
+        f"Inicial: <b>{fmt_brl(soma_ini)}</b> · "
+        f"Juros acumulados: <b>{fmt_brl(soma_juros)}</b> · "
+        f"Total pago: <b>{fmt_brl(soma_pago)}</b> · "
+        f"Saldo atual: <b>{fmt_brl(soma_saldo)}</b></div>",
+        unsafe_allow_html=True,
+    )
+
+    if not filtrados:
+        st.info("Nenhum contrato encontrado para os filtros atuais.")
+    elif visao_con == "Tabela geral":
+        df_cart = pd.DataFrame(
+            [
+                {
+                    "#ID": c["id"],
+                    "Situação": _badge_situacao(c["calc"]),
+                    "Cliente": c["cliente_nome"],
+                    "Cidade": c["cliente_cidade"] or "—",
+                    "Rua": c["cliente_rua"] or "—",
+                    "Telefone": c["cliente_telefone"] or "—",
+                    "Referência": c["descricao"] or "—",
+                    "Início": c["data_inicio"].strftime("%d/%m/%Y"),
+                    "Inicial (R$)": float(c["valor_inicial"]),
+                    "Taxa (%)": float(c["taxa_juros"]),
+                    "Periodicidade": c["periodicidade"],
+                    "Total pago (R$)": float(c["calc"]["total_pago"]),
+                    "Juros (R$)": float(c["calc"]["total_juros_capitalizados"]),
+                    "Saldo (R$)": float(c["calc"]["saldo_devedor"]),
+                    "Próx. venc.": "—" if c["calc"]["situacao"] == "quitado" else c["calc"]["data_cobranca"].strftime("%d/%m/%Y"),
+                    "Atraso (d)": c["calc"]["dias_atraso"],
+                }
+                for c in filtrados
+            ]
+        )
+        st.dataframe(
+            df_cart,
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Inicial (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Taxa (%)": st.column_config.NumberColumn(format="%.2f%%"),
+                "Total pago (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Juros (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Saldo (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+            },
+        )
+        st.caption("Mude para **Cards** acima para ver o extrato, lançar baixas ou editar.")
+    else:
+        mapa_todos_cli = {cli["id"]: cli for cli in clientes}
+        ids_todos_cli = list(mapa_todos_cli.keys())
+
+        for c in filtrados:
+            calc = c["calc"]
+            badge = _badge_situacao(calc)
+            ref_txt = f" — {c['descricao']}" if c["descricao"] else ""
+            cid_txt = f" · {c['cliente_cidade']}" if c["cliente_cidade"] else ""
+            titulo = (
+                f"{badge} | #{c['id']} {c['cliente_nome']}{cid_txt}{ref_txt} "
+                f"| Inicial: {fmt_brl(c['valor_inicial'])} | Saldo: {fmt_brl(calc['saldo_devedor'])}"
+            )
+
+            with st.expander(titulo, expanded=(len(filtrados) == 1)):
+                m1, m2, m3, m4, m5 = st.columns(5)
+                m1.metric("Valor inicial", fmt_brl(c["valor_inicial"]))
+                m2.metric("Taxa", f"{fmt_taxa(c['taxa_juros'])}", c["periodicidade"], delta_color="off")
+                m3.metric("Juros acum.", fmt_brl(calc["total_juros_capitalizados"]))
+                m4.metric("Total pago", fmt_brl(calc["total_pago"]))
+                m5.metric("Saldo atual", fmt_brl(calc["saldo_devedor"]))
+
+                st.caption(
+                    f"📍 {fmt_endereco(c['cliente_cidade'], c['cliente_rua'])}  |  "
+                    f"📞 {c['cliente_telefone'] or 'sem telefone'}  |  "
+                    f"Início: {c['data_inicio'].strftime('%d/%m/%Y')}  |  "
+                    f"Acréscimos: {fmt_brl(calc['total_acrescimos'])}  |  "
+                    f"Descontos: {fmt_brl(calc['total_descontos'])}"
+                )
+
+                sub1, sub2, sub3, sub4 = st.tabs(
+                    [
+                        "Extrato & WhatsApp",
+                        "Baixa / Ajuste / Simular",
+                        f"Histórico ({len(c['pagamentos'])} pag. / {len(c['ajustes'])} aj.)",
+                        "Editar Contrato",
+                    ]
+                )
+
+                # --- Sub-aba 1: Extrato & WhatsApp ---
+                with sub1:
+                    tipo_ext = st.multiselect(
+                        "Filtrar eventos no extrato",
+                        ["Início", "Juro do período", "Pagamento", "Acréscimo", "Desconto"],
+                        default=[],
+                        placeholder="Mostrando todos os eventos",
+                        key=f"flt_ext_{c['id']}",
+                    )
+                    if calc["extrato"]:
+                        evs = [e for e in calc["extrato"] if not tipo_ext or e["evento"] in tipo_ext]
+                        df_ext = pd.DataFrame(
+                            [
+                                {
+                                    "Data": e["data"].strftime("%d/%m/%Y"),
+                                    "Evento": e["evento"],
+                                    "Descrição": e["descricao"],
+                                    "Valor (R$)": float(e["valor"]),
+                                    "Saldo após (R$)": float(e["saldo_apos"]),
+                                }
+                                for e in evs
+                            ]
+                        )
+                        st.dataframe(
+                            df_ext,
+                            hide_index=True,
+                            use_container_width=True,
+                            column_config={
+                                "Valor (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                                "Saldo após (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                            },
+                        )
+                    else:
+                        st.caption("Sem movimentações até a data de referência.")
+
+                    inc_ult = st.checkbox(
+                        "Incluir últimas 5 movimentações na mensagem do WhatsApp",
+                        value=False,
+                        key=f"inc_ult_{c['id']}",
+                    )
+                    msg_ext = gerar_mensagem_extrato(c["cliente_nome"], data_ref, c, calc, incluir_ultimos=inc_ult)
+                    st.code(msg_ext, language=None)
+                    link_ext = gerar_link_whatsapp(c["cliente_telefone"], msg_ext, modo_whatsapp)
+                    wx1, wx2 = st.columns([2, 1.3])
+                    with wx1:
+                        if link_ext:
+                            st.link_button("📲 Enviar resumo no WhatsApp", link_ext, use_container_width=True)
+                        else:
+                            st.caption("Cliente sem telefone cadastrado — copie acima.")
+                    with wx2:
+                        st.button(
+                            "🔁 Novo contrato (mesmo cliente)",
+                            key=f"renovar_{c['id']}",
+                            on_click=_ir_para_novo_contrato,
+                            args=(c["cliente_id"], float(c["taxa_juros"]), c["periodicidade"]),
+                            use_container_width=True,
+                        )
+
+                # --- Sub-aba 2: Baixa, Ajuste e Simulação ---
+                with sub2:
+                    st.markdown("**Registrar pagamento rápido**")
+                    if calc["situacao"] != "quitado":
+                        pqa, pqb, pqc = st.columns(3)
+                        pqa.button(
+                            f"Juro ({fmt_brl(calc['valor_cobranca'])})",
+                            key=f"con_juro_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(c["id"], "con", float(calc["valor_cobranca"]), f"Juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}"),
+                            use_container_width=True,
+                        )
+                        pqb.button(
+                            f"50% ({fmt_brl(float(calc['valor_cobranca'])/2.0)})",
+                            key=f"con_meio_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(c["id"], "con", float(calc["valor_cobranca"]) / 2.0, f"Parcial venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}"),
+                            use_container_width=True,
+                        )
+                        pqc.button(
+                            f"Quitar ({fmt_brl(calc['saldo_devedor'])})",
+                            key=f"con_quit_{c['id']}",
+                            on_click=_set_prefill_baixa,
+                            args=(c["id"], "con", float(calc["saldo_devedor"]), "Quitação integral"),
+                            use_container_width=True,
+                        )
+
+                    ch_v = f"val_con_{c['id']}"
+                    ch_o = f"obs_con_{c['id']}"
+                    if ch_v not in st.session_state:
+                        dv = float(calc["valor_cobranca"]) if float(calc["valor_cobranca"]) > 0 else max(0.01, float(calc["saldo_devedor"]))
+                        st.session_state[ch_v] = max(0.01, round(dv, 2))
+                    if ch_o not in st.session_state:
+                        st.session_state[ch_o] = f"Juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}"
+
+                    with st.form(f"form_pag_con_{c['id']}"):
+                        pb1, pb2, pb3, pb4 = st.columns([1.2, 1.2, 2.1, 1.2])
+                        with pb1:
+                            dt_pg_c = st.date_input("Data", value=data_ref, format="DD/MM/YYYY", key=f"dt_con_{c['id']}")
+                        with pb2:
+                            vl_pg_c = st.number_input("Valor (R$)", min_value=0.01, step=10.0, format="%.2f", key=ch_v)
+                        with pb3:
+                            ob_pg_c = st.text_input("Observação", key=ch_o)
+                        with pb4:
+                            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                            ok_pg_c = st.form_submit_button("Registrar baixa", use_container_width=True)
+
+                    if ok_pg_c:
+                        _registrar_pagamento_e_gerar_comprovante(c, dt_pg_c, vl_pg_c, ob_pg_c, data_ref)
+                        st.session_state.pop(ch_v, None)
+                        st.session_state.pop(ch_o, None)
+                        st.rerun()
+
+                    st.markdown("**Lançar ajuste de saldo (desconto ou acréscimo)**")
+                    with st.form(f"form_aj_{c['id']}"):
+                        aj1, aj2, aj3, aj4, aj5 = st.columns([1.2, 1.2, 1.1, 2.0, 1.1])
+                        with aj1:
+                            aj_data = st.date_input("Data", value=data_ref, format="DD/MM/YYYY", key=f"aj_dt_{c['id']}")
+                        with aj2:
+                            aj_tipo = st.selectbox(
+                                "Tipo",
+                                ["desconto", "acrescimo"],
+                                format_func=lambda x: "Desconto (-)" if x == "desconto" else "Acréscimo (+)",
+                                key=f"aj_tp_{c['id']}",
+                            )
+                        with aj3:
+                            aj_val = st.number_input("Valor (R$)", min_value=0.01, value=10.0, step=10.0, format="%.2f", key=f"aj_vl_{c['id']}")
+                        with aj4:
+                            aj_mot = st.text_input("Motivo", placeholder="Ex.: abatimento negociado", key=f"aj_mt_{c['id']}")
+                        with aj5:
+                            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                            salvar_aj = st.form_submit_button("Aplicar", use_container_width=True)
+
+                    if salvar_aj:
+                        with SessionLocal() as db:
+                            db.add(
+                                AjusteSaldo(
+                                    contrato_id=c["id"],
+                                    data_ajuste=aj_data,
+                                    tipo=aj_tipo,
+                                    valor=arredondar(aj_val),
+                                    motivo=aj_mot.strip() or None,
+                                )
+                            )
+                            db.commit()
+                        st.success("Ajuste registrado.")
+                        st.rerun()
+
+                    st.markdown("**Simulador de saldo/quitação em data futura (somente leitura)**")
+                    dt_sim_min = max(c["data_inicio"], data_ref)
+                    dt_sim = st.date_input(
+                        "Simular data de pagamento",
+                        value=dt_sim_min + timedelta(days=30),
+                        min_value=c["data_inicio"],
+                        format="DD/MM/YYYY",
+                        key=f"dt_sim_{c['id']}",
+                    )
+                    calc_sim = calcular_evolucao_saldo(
+                        valor_inicial=c["valor_inicial"],
+                        taxa_percentual=c["taxa_juros"],
+                        data_inicio=c["data_inicio"],
+                        periodicidade=c["periodicidade"],
+                        pagamentos=c["pagamentos"],
+                        data_referencia=dt_sim,
+                        ajustes=c["ajustes"],
+                    )
+                    sm1, sm2, sm3 = st.columns(3)
+                    sm1.metric(f"Saldo projetado ({dt_sim.strftime('%d/%m/%Y')})", fmt_brl(calc_sim["saldo_devedor"]))
+                    sm2.metric("Juros totais até lá", fmt_brl(calc_sim["total_juros_capitalizados"]))
+                    sm3.metric("Diferença vs hoje", fmt_brl(calc_sim["saldo_devedor"] - calc["saldo_devedor"]))
+
+                # --- Sub-aba 3: Editar/Estornar Pagamentos e Ajustes ---
+                with sub3:
+                    st.markdown("**Pagamentos lançados**")
+                    if not c["pagamentos"]:
+                        st.caption("Nenhum pagamento lançado neste contrato.")
+                    else:
+                        for p in reversed(c["pagamentos"]):
+                            with st.form(f"form_ed_pag_{p['id']}"):
+                                ep1, ep2, ep3, ep4 = st.columns([1.2, 1.1, 2.1, 1.1])
+                                with ep1:
+                                    ep_dt = st.date_input("Data", value=p["data"], format="DD/MM/YYYY", key=f"ep_dt_{p['id']}")
+                                with ep2:
+                                    ep_vl = st.number_input("Valor (R$)", min_value=0.01, value=float(p["valor"]), step=10.0, format="%.2f", key=f"ep_vl_{p['id']}")
+                                with ep3:
+                                    ep_ob = st.text_input("Observação", value=p["observacao"], key=f"ep_ob_{p['id']}")
+                                with ep4:
+                                    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                                    salvar_ep = st.form_submit_button("Salvar", use_container_width=True)
+                            if salvar_ep:
+                                with SessionLocal() as db:
+                                    obj_p = db.query(Pagamento).filter(Pagamento.id == p["id"]).first()
+                                    if obj_p:
+                                        obj_p.data_pagamento = ep_dt
+                                        obj_p.valor = arredondar(ep_vl)
+                                        obj_p.observacao = ep_ob.strip() or None
+                                        db.commit()
+                                st.success("Pagamento atualizado.")
+                                st.rerun()
+
+                            ex_p1, ex_p2 = st.columns([3.5, 1])
+                            conf_p = ex_p1.checkbox(
+                                f"Confirmar estorno de {fmt_brl(p['valor'])} ({p['data'].strftime('%d/%m/%Y')})",
+                                key=f"cf_pag_{p['id']}",
+                            )
+                            if ex_p2.button("Estornar", key=f"del_pag_{p['id']}", disabled=not conf_p, use_container_width=True):
+                                with SessionLocal() as db:
+                                    obj_p = db.query(Pagamento).filter(Pagamento.id == p["id"]).first()
+                                    if obj_p:
+                                        db.delete(obj_p)
+                                        db.commit()
+                                st.rerun()
+
+                    st.divider()
+                    st.markdown("**Ajustes lançados**")
+                    if not c["ajustes"]:
+                        st.caption("Nenhum ajuste lançado neste contrato.")
+                    else:
+                        for a in reversed(c["ajustes"]):
+                            with st.form(f"form_ed_aj_{a['id']}"):
+                                ea1, ea2, ea3, ea4, ea5 = st.columns([1.2, 1.2, 1.1, 1.8, 1.0])
+                                with ea1:
+                                    ea_dt = st.date_input("Data", value=a["data"], format="DD/MM/YYYY", key=f"ea_dt_{a['id']}")
+                                with ea2:
+                                    idx_t = 0 if a["tipo"] == "desconto" else 1
+                                    ea_tp = st.selectbox(
+                                        "Tipo",
+                                        ["desconto", "acrescimo"],
+                                        index=idx_t,
+                                        format_func=lambda x: "Desconto (-)" if x == "desconto" else "Acréscimo (+)",
+                                        key=f"ea_tp_{a['id']}",
+                                    )
+                                with ea3:
+                                    ea_vl = st.number_input("Valor (R$)", min_value=0.01, value=float(a["valor"]), step=10.0, format="%.2f", key=f"ea_vl_{a['id']}")
+                                with ea4:
+                                    ea_mt = st.text_input("Motivo", value=a["motivo"], key=f"ea_mt_{a['id']}")
+                                with ea5:
+                                    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                                    salvar_ea = st.form_submit_button("Salvar", use_container_width=True)
+                            if salvar_ea:
+                                with SessionLocal() as db:
+                                    obj_a = db.query(AjusteSaldo).filter(AjusteSaldo.id == a["id"]).first()
+                                    if obj_a:
+                                        obj_a.data_ajuste = ea_dt
+                                        obj_a.tipo = ea_tp
+                                        obj_a.valor = arredondar(ea_vl)
+                                        obj_a.motivo = ea_mt.strip() or None
+                                        db.commit()
+                                st.success("Ajuste atualizado.")
+                                st.rerun()
+
+                            ex_a1, ex_a2 = st.columns([3.5, 1])
+                            conf_a = ex_a1.checkbox(
+                                f"Confirmar exclusão do ajuste ({fmt_brl(a['valor'])} em {a['data'].strftime('%d/%m/%Y')})",
+                                key=f"cf_aj_{a['id']}",
+                            )
+                            if ex_a2.button("Excluir", key=f"del_aj_{a['id']}", disabled=not conf_a, use_container_width=True):
+                                with SessionLocal() as db:
+                                    obj_a = db.query(AjusteSaldo).filter(AjusteSaldo.id == a["id"]).first()
+                                    if obj_a:
+                                        db.delete(obj_a)
+                                        db.commit()
+                                st.rerun()
+
+                # --- Sub-aba 4: Editar Contrato / Trocar Cliente / Excluir ---
+                with sub4:
+                    with st.form(f"form_edit_con_{c['id']}"):
+                        idx_cli_c = ids_todos_cli.index(c["cliente_id"]) if c["cliente_id"] in ids_todos_cli else 0
+                        ed_cli = st.selectbox(
+                            "Cliente vinculado",
+                            options=ids_todos_cli,
+                            index=idx_cli_c,
+                            format_func=lambda cid: f"{mapa_todos_cli[cid]['nome']} — {mapa_todos_cli[cid]['cidade'] or 'sem cidade'}",
+                            key=f"ed_cli_{c['id']}",
+                        )
+                        ec1, ec2, ec3 = st.columns([2, 1.2, 1.2])
+                        with ec1:
+                            ed_desc = st.text_input("Referência / descrição", value=c["descricao"], key=f"ed_desc_{c['id']}")
+                        with ec2:
+                            ed_ini = st.date_input("Data de início", value=c["data_inicio"], format="DD/MM/YYYY", key=f"ed_ini_{c['id']}")
+                        with ec3:
+                            idx_per = PERIODICIDADES.index(c["periodicidade"]) if c["periodicidade"] in PERIODICIDADES else 0
+                            ed_per = st.selectbox("Periodicidade", PERIODICIDADES, index=idx_per, key=f"ed_per_{c['id']}")
+
+                        ec4, ec5, ec6 = st.columns([1.5, 1.5, 1.2])
+                        with ec4:
+                            ed_val = st.number_input("Valor inicial (R$)", min_value=0.01, value=float(c["valor_inicial"]), step=50.0, format="%.2f", key=f"ed_val_{c['id']}")
+                        with ec5:
+                            ed_taxa = st.number_input("Taxa (%)", min_value=0.0, value=float(c["taxa_juros"]), step=0.25, format="%.2f", key=f"ed_taxa_{c['id']}")
+                        with ec6:
+                            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                            salvar_ed = st.form_submit_button("Salvar alterações", use_container_width=True)
+
+                    if salvar_ed:
+                        with SessionLocal() as db:
+                            obj = db.query(Contrato).filter(Contrato.id == c["id"]).first()
+                            if obj:
+                                obj.cliente_id = ed_cli
+                                obj.descricao = ed_desc.strip() or None
+                                obj.data_inicio = ed_ini
+                                obj.valor_inicial = arredondar(ed_val)
+                                obj.taxa_juros = Decimal(str(round(ed_taxa, 4)))
+                                obj.periodicidade = ed_per
+                                db.commit()
+                        st.success("Contrato atualizado.")
+                        st.rerun()
+
+                    st.divider()
+                    dc1, dc2 = st.columns([3, 1.2])
+                    conf_con = dc1.checkbox(f"Confirmar exclusão do contrato #{c['id']} e todo o histórico", key=f"cf_con_{c['id']}")
+                    if dc2.button("Excluir contrato", key=f"del_con_{c['id']}", disabled=not conf_con, use_container_width=True):
+                        with SessionLocal() as db:
+                            obj_c = db.query(Contrato).filter(Contrato.id == c["id"]).first()
+                            if obj_c:
+                                db.delete(obj_c)
+                                db.commit()
+                        st.rerun()
+
+
+# ------------------------------------------------------------------------------
+# ABA 3: CLIENTES (ABA ÚNICA — SOMENTE CIDADE E RUA DE ENDEREÇO)
+# ------------------------------------------------------------------------------
+elif aba == "Clientes":
+    busca_cli_pre = st.session_state.pop("busca_cli_ir", None)
+    if busca_cli_pre is not None:
+        st.session_state["busca_cli"] = busca_cli_pre
+
+    if st.session_state.get("filtro_cid_cli") not in opcoes_cid:
+        st.session_state["filtro_cid_cli"] = "Todas"
+
+    # Métricas por cliente
+    stats_cli: dict[int, dict] = {}
+    for cli in clientes:
+        stats_cli[cli["id"]] = {
+            "qtd_total": 0,
+            "qtd_ativos": 0,
+            "qtd_vencidos": 0,
+            "max_atraso": 0,
+            "liberado": Decimal("0.00"),
+            "pago": Decimal("0.00"),
+            "saldo": Decimal("0.00"),
+            "juros_pendentes": Decimal("0.00"),
+            "prox_venc": None,
+            "contratos": [],
+        }
+    for c in contratos:
+        sc = stats_cli[c["cliente_id"]]
+        sc["qtd_total"] += 1
+        sc["liberado"] += c["valor_inicial"]
+        sc["pago"] += c["calc"]["total_pago"]
+        sc["contratos"].append(c)
+        if c["calc"]["situacao"] != "quitado":
+            sc["qtd_ativos"] += 1
+            sc["saldo"] += c["calc"]["saldo_devedor"]
+            sc["juros_pendentes"] += c["calc"]["valor_cobranca"]
+            if c["calc"]["situacao"] == "vencido":
+                sc["qtd_vencidos"] += 1
+                sc["max_atraso"] = max(sc["max_atraso"], c["calc"]["dias_atraso"])
+            if sc["prox_venc"] is None or c["calc"]["data_cobranca"] < sc["prox_venc"]:
+                sc["prox_venc"] = c["calc"]["data_cobranca"]
+
+    qtd_com_aberto = sum(1 for s in stats_cli.values() if s["qtd_ativos"] > 0)
+    qtd_com_atraso = sum(1 for s in stats_cli.values() if s["qtd_vencidos"] > 0)
+    qtd_sem_tel = sum(1 for cli in clientes if not cli["telefone"].strip())
+
+    ck1, ck2, ck3, ck4 = st.columns(4)
+    ck1.metric("Total de clientes", len(clientes))
+    ck2.metric("Com contrato ativo", qtd_com_aberto)
+    ck3.metric("Com atraso", qtd_com_atraso)
+    ck4.metric("Sem telefone", qtd_sem_tel)
+
+    # Aviso pós-cadastro com atalho para novo contrato
+    recem = st.session_state.pop("cliente_recem_criado", None)
+    if recem:
+        rc1, rc2 = st.columns([3, 1.5])
+        rc1.success(f"Cliente **{recem['nome']}** cadastrado com sucesso!")
+        rc2.button(
+            "➕ Criar contrato para ele",
+            key="atalho_novo_con_recem",
+            on_click=_ir_para_novo_contrato,
+            args=(recem["id"],),
+            use_container_width=True,
+        )
+
+    # Cadastro recolhido (somente Nome, CPF/CNPJ, Telefone, E-mail, Cidade, Rua)
+    with st.expander("➕ Cadastrar novo cliente", expanded=(len(clientes) == 0)):
+        with st.form("form_novo_cli", clear_on_submit=False):
+            nc1, nc2 = st.columns(2)
+            with nc1:
+                n_nome = st.text_input("Nome completo *", key="n_cli_nome")
+                n_tel = st.text_input("Telefone / WhatsApp", placeholder="Ex.: 88999990000", key="n_cli_tel")
+                n_cidade = st.text_input("Cidade", placeholder="Ex.: Fortaleza", key="n_cli_cid")
+            with nc2:
+                n_doc = st.text_input("CPF / CNPJ (opcional)", key="n_cli_doc")
+                n_email = st.text_input("E-mail (opcional)", key="n_cli_email")
+                n_rua = st.text_input("Rua", placeholder="Ex.: Rua das Flores, 120", key="n_cli_rua")
+            salvar_cli = st.form_submit_button("Cadastrar cliente", use_container_width=True)
+
+        if salvar_cli:
+            if not n_nome.strip():
+                st.warning("Informe o nome do cliente.")
+            else:
+                doc_dig = somente_digitos(n_doc)
+                dup = None
+                if doc_dig:
+                    for existing in clientes:
+                        if somente_digitos(existing["cpf_cnpj"]) == doc_dig:
+                            dup = existing
+                            break
+                if dup:
+                    st.warning(f"Já existe um cliente cadastrado com esse CPF/CNPJ: **{dup['nome']}**.")
+                else:
+                    with SessionLocal() as db:
+                        novo_cli = Cliente(
+                            nome=n_nome.strip(),
+                            cpf_cnpj=n_doc.strip() or None,
+                            telefone=n_tel.strip() or None,
+                            email=n_email.strip() or None,
+                            cidade=n_cidade.strip() or None,
+                            rua=n_rua.strip() or None,
+                        )
+                        db.add(novo_cli)
+                        db.commit()
+                        db.refresh(novo_cli)
+                    st.session_state["cliente_recem_criado"] = {"id": novo_cli.id, "nome": novo_cli.nome}
+                    for k_limp in ("n_cli_nome", "n_cli_tel", "n_cli_cid", "n_cli_doc", "n_cli_email", "n_cli_rua"):
+                        st.session_state.pop(k_limp, None)
+                    st.rerun()
+
+    # Pesquisa e filtros de clientes
+    cl1, cl2, cl3 = st.columns([2.2, 1.3, 1.4])
+    with cl1:
+        busca_cli = st.text_input(
+            "Pesquisar cliente",
+            placeholder="Nome, CPF/CNPJ, telefone, e-mail, cidade ou rua...",
+            key="busca_cli",
+        ).strip()
+    with cl2:
+        filtro_cid_cli = st.selectbox("Cidade", opcoes_cid, key="filtro_cid_cli")
+    with cl3:
+        filtro_sit_cli = st.selectbox(
+            "Situação da carteira",
+            ["Todos", "Com contrato ativo", "Com atraso", "Só quitados", "Sem contratos"],
+            key="filtro_sit_cli",
+        )
+
+    cl4, cl5, cl6 = st.columns([1.8, 1.5, 0.9])
+    with cl4:
+        ordem_cli = st.selectbox(
+            "Ordenar por",
+            ["Nome (A–Z)", "Maior saldo devedor", "Maior atraso", "Cidade / Rua", "Mais contratos ativos"],
+            key="ordem_cli",
+        )
+    with cl5:
+        visao_cli = st.radio("Visualização", ["Cards", "Tabela"], horizontal=True, key="visao_cli")
+    with cl6:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.button("Limpar", key="limpar_cli", on_click=_limpar_filtros_cli, use_container_width=True)
+
+    cli_filtrados = [cli for cli in clientes if _match_cidade(cli["cidade"], filtro_cid_cli)]
+    if busca_cli:
+        cli_filtrados = [
+            cli
+            for cli in cli_filtrados
+            if match_texto(
+                busca_cli,
+                [cli["nome"], cli["cpf_cnpj"], cli["telefone"], cli["email"], cli["cidade"], cli["rua"]],
+            )
+        ]
+
+    if filtro_sit_cli == "Com contrato ativo":
+        cli_filtrados = [cli for cli in cli_filtrados if stats_cli[cli["id"]]["qtd_ativos"] > 0]
+    elif filtro_sit_cli == "Com atraso":
+        cli_filtrados = [cli for cli in cli_filtrados if stats_cli[cli["id"]]["qtd_vencidos"] > 0]
+    elif filtro_sit_cli == "Só quitados":
+        cli_filtrados = [cli for cli in cli_filtrados if stats_cli[cli["id"]]["qtd_total"] > 0 and stats_cli[cli["id"]]["qtd_ativos"] == 0]
+    elif filtro_sit_cli == "Sem contratos":
+        cli_filtrados = [cli for cli in cli_filtrados if stats_cli[cli["id"]]["qtd_total"] == 0]
+
+    if ordem_cli == "Nome (A–Z)":
+        cli_filtrados = sorted(cli_filtrados, key=lambda x: norm_busca(x["nome"]))
+    elif ordem_cli == "Maior saldo devedor":
+        cli_filtrados = sorted(cli_filtrados, key=lambda x: (-float(stats_cli[x["id"]]["saldo"]), norm_busca(x["nome"])))
+    elif ordem_cli == "Maior atraso":
+        cli_filtrados = sorted(cli_filtrados, key=lambda x: (-stats_cli[x["id"]]["max_atraso"], -float(stats_cli[x["id"]]["saldo"])))
+    elif ordem_cli == "Cidade / Rua":
+        cli_filtrados = sorted(cli_filtrados, key=lambda x: (norm_busca(x["cidade"]) or "zzz", norm_busca(x["rua"]) or "zzz", norm_busca(x["nome"])))
+    else:
+        cli_filtrados = sorted(cli_filtrados, key=lambda x: (-stats_cli[x["id"]]["qtd_ativos"], -float(stats_cli[x["id"]]["saldo"])))
+
+    st.markdown(
+        f"<div class='info-strip'>Exibindo <b>{len(cli_filtrados)}</b> cliente(s) · "
+        f"Saldo total somado no filtro: <b>{fmt_brl(sum(stats_cli[x['id']]['saldo'] for x in cli_filtrados))}</b></div>",
+        unsafe_allow_html=True,
+    )
+
+    if not cli_filtrados:
+        st.info("Nenhum cliente encontrado para esse filtro.")
+    elif visao_cli == "Tabela":
+        df_cli_tbl = pd.DataFrame(
+            [
+                {
+                    "Nome": cli["nome"],
+                    "Telefone": cli["telefone"] or "—",
+                    "Cidade": cli["cidade"] or "—",
+                    "Rua": cli["rua"] or "—",
+                    "CPF/CNPJ": cli["cpf_cnpj"] or "—",
+                    "E-mail": cli["email"] or "—",
+                    "Ativos": stats_cli[cli["id"]]["qtd_ativos"],
+                    "Vencidos": stats_cli[cli["id"]]["qtd_vencidos"],
+                    "Atraso máx (d)": stats_cli[cli["id"]]["max_atraso"],
+                    "Saldo (R$)": float(stats_cli[cli["id"]]["saldo"]),
+                    "Próx. venc.": stats_cli[cli["id"]]["prox_venc"].strftime("%d/%m/%Y") if stats_cli[cli["id"]]["prox_venc"] else "—",
+                }
+                for cli in cli_filtrados
+            ]
+        )
+        st.dataframe(
+            df_cli_tbl,
+            hide_index=True,
+            use_container_width=True,
+            column_config={"Saldo (R$)": st.column_config.NumberColumn(format="R$ %.2f")},
+        )
+        st.caption("Mude para **Cards** acima para editar dados, cobrar ou abrir os contratos.")
+    else:
+        for cli in cli_filtrados:
+            s = stats_cli[cli["id"]]
+            tag = "🔴 " if s["qtd_vencidos"] > 0 else ("🟢 " if s["qtd_ativos"] > 0 else "👤 ")
+            cid_label = f" · {cli['cidade']}" if cli["cidade"] else ""
+            tel_label = cli["telefone"] or "sem tel."
+            titulo = f"{tag}{cli['nome']}{cid_label} | {tel_label} | Ativos: {s['qtd_ativos']} | Saldo: {fmt_brl(s['saldo'])}"
+
+            with st.expander(titulo, expanded=False):
+                sm1, sm2, sm3, sm4 = st.columns(4)
+                sm1.metric("Total liberado", fmt_brl(s["liberado"]))
+                sm2.metric("Total pago", fmt_brl(s["pago"]))
+                sm3.metric("Saldo em aberto", fmt_brl(s["saldo"]))
+                sm4.metric("Em atraso", f"{s['qtd_vencidos']} ({s['max_atraso']}d)" if s["qtd_vencidos"] else "0")
+
+                st.caption(f"📍 **Endereço:** {fmt_endereco(cli['cidade'], cli['rua'])}")
+
+                abertos_cli = [x for x in s["contratos"] if x["calc"]["situacao"] != "quitado"]
+                bc1, bc2, bc3 = st.columns(3)
+                bc1.button(
+                    "➕ Novo contrato",
+                    key=f"go_new_{cli['id']}",
+                    on_click=_ir_para_novo_contrato,
+                    args=(cli["id"],),
+                    use_container_width=True,
+                )
+                bc2.button(
+                    "📄 Contratos e extratos",
+                    key=f"go_ext_{cli['id']}",
+                    on_click=_ir_para_contratos_cliente,
+                    args=(cli["id"], None),
+                    use_container_width=True,
+                )
+                with bc3:
+                    if abertos_cli and cli["telefone"]:
+                        msg_cons = gerar_mensagem_consolidada_cliente(cli["nome"], data_ref, abertos_cli)
+                        lk_cons = gerar_link_whatsapp(cli["telefone"], msg_cons, modo_whatsapp)
+                        st.link_button("📲 Posição consolidada", lk_cons, use_container_width=True)
+                    else:
+                        st.caption("Sem contrato ativo ou telefone")
+
+                if s["contratos"]:
+                    df_mini = pd.DataFrame(
+                        [
+                            {
+                                "#ID": x["id"],
+                                "Situação": _badge_situacao(x["calc"]),
+                                "Referência": x["descricao"] or "—",
+                                "Início": x["data_inicio"].strftime("%d/%m/%Y"),
+                                "Saldo (R$)": float(x["calc"]["saldo_devedor"]),
+                                "Próx. venc.": "—" if x["calc"]["situacao"] == "quitado" else x["calc"]["data_cobranca"].strftime("%d/%m/%Y"),
+                            }
+                            for x in s["contratos"]
+                        ]
+                    )
+                    st.dataframe(
+                        df_mini,
+                        hide_index=True,
+                        use_container_width=True,
+                        column_config={"Saldo (R$)": st.column_config.NumberColumn(format="R$ %.2f")},
+                    )
+
+                with st.form(f"form_ed_cli_{cli['id']}"):
+                    ec1, ec2 = st.columns(2)
+                    with ec1:
+                        e_nome = st.text_input("Nome *", value=cli["nome"], key=f"cl_nm_{cli['id']}")
+                        e_tel = st.text_input("Telefone / WhatsApp", value=cli["telefone"], key=f"cl_tl_{cli['id']}")
+                        e_cid = st.text_input("Cidade", value=cli["cidade"], key=f"cl_cd_{cli['id']}")
+                    with ec2:
+                        e_doc = st.text_input("CPF / CNPJ", value=cli["cpf_cnpj"], key=f"cl_dc_{cli['id']}")
+                        e_email = st.text_input("E-mail", value=cli["email"], key=f"cl_em_{cli['id']}")
+                        e_rua = st.text_input("Rua", value=cli["rua"], key=f"cl_ru_{cli['id']}")
+                    ok_ed_cli = st.form_submit_button("Salvar alterações do cliente", use_container_width=True)
+
+                if ok_ed_cli:
+                    if not e_nome.strip():
+                        st.warning("O nome não pode ficar vazio.")
+                    else:
+                        with SessionLocal() as db:
+                            obj_cli = db.query(Cliente).filter(Cliente.id == cli["id"]).first()
+                            if obj_cli:
+                                obj_cli.nome = e_nome.strip()
+                                obj_cli.telefone = e_tel.strip() or None
+                                obj_cli.cpf_cnpj = e_doc.strip() or None
+                                obj_cli.email = e_email.strip() or None
+                                obj_cli.cidade = e_cid.strip() or None
+                                obj_cli.rua = e_rua.strip() or None
+                                db.commit()
+                        st.success("Dados atualizados.")
+                        st.rerun()
+
+                if s["qtd_total"] > 0:
+                    st.caption(f"Possui {s['qtd_total']} contrato(s) vinculado(s). Exclua os contratos antes de remover o cadastro.")
+                else:
+                    ex1, ex2 = st.columns([3, 1])
+                    conf_cli = ex1.checkbox("Confirmar exclusão deste cliente", key=f"cf_cli_{cli['id']}")
+                    if ex2.button("Excluir", key=f"del_cli_{cli['id']}", disabled=not conf_cli, use_container_width=True):
+                        with SessionLocal() as db:
+                            obj_cli = db.query(Cliente).filter(Cliente.id == cli["id"]).first()
+                            if obj_cli:
+                                db.delete(obj_cli)
+                                db.commit()
+                        st.rerun()
+
+
+# ------------------------------------------------------------------------------
+# ABA 4: NOVO CONTRATO (COM PRÉVIA AO VIVO)
+# ------------------------------------------------------------------------------
+elif aba == "Novo Contrato":
+    info_zap = st.session_state.get("ultimo_contrato_zap")
+    if info_zap:
+        st.success("Contrato registrado! Mensagem pronta para enviar pelo WhatsApp:")
+        st.code(info_zap["mensagem"], language=None)
+        link_novo = gerar_link_whatsapp(info_zap["telefone"], info_zap["mensagem"], modo_whatsapp)
+        z1, z2, z3 = st.columns([2, 1.2, 1])
+        with z1:
+            if link_novo:
+                st.link_button("📲 Enviar confirmação no WhatsApp", link_novo, use_container_width=True)
+            else:
+                st.info("Cliente sem telefone cadastrado — copie o texto acima.")
+        with z2:
+            if st.button("Ir para Cobranças", key="ir_cob_pos_novo", use_container_width=True):
+                st.session_state.pop("ultimo_contrato_zap", None)
+                st.session_state["ir_para_aba"] = "Cobranças"
+                st.rerun()
+        with z3:
+            if st.button("Fechar aviso", key="fechar_novo_zap", use_container_width=True):
+                st.session_state.pop("ultimo_contrato_zap", None)
+                st.rerun()
+        st.divider()
+
+    if not clientes:
+        st.info("Cadastre um cliente primeiro na aba **Clientes**.")
+        st.button("Ir para Clientes", on_click=lambda: st.session_state.update({"ir_para_aba": "Clientes"}))
+    else:
+        mapa_cli = {c["id"]: c for c in clientes}
+        ids_cli = list(mapa_cli.keys())
+        ver = st.session_state.get("novo_con_ver", 0)
+        pre_cli = st.session_state.pop("preselecao_cliente_novo", None)
+        pre_taxa = st.session_state.pop("preselecao_taxa_nova", None)
+        pre_per = st.session_state.pop("preselecao_per_nova", None)
+
+        idx_cli = ids_cli.index(pre_cli) if pre_cli in ids_cli else 0
+        default_taxa = float(pre_taxa) if pre_taxa is not None else 5.0
+        idx_per = PERIODICIDADES.index(pre_per) if pre_per in PERIODICIDADES else 0
+
+        f1, f2 = st.columns([2.2, 1.5])
+        with f1:
+            cid_sel = st.selectbox(
+                "Cliente *",
+                options=ids_cli,
+                index=idx_cli,
+                format_func=lambda cid: (
+                    f"{mapa_cli[cid]['nome']}"
+                    + (f" — {mapa_cli[cid]['cidade']}" if mapa_cli[cid]["cidade"] else "")
+                    + (f" ({mapa_cli[cid]['cpf_cnpj']})" if mapa_cli[cid]["cpf_cnpj"] else "")
+                ),
+                key=f"nc_cli_{ver}",
+            )
+        with f2:
+            desc_novo = st.text_input("Referência (opcional)", placeholder="Ex.: Acordo dezembro", key=f"nc_desc_{ver}")
+
+        f3, f4, f5, f6 = st.columns(4)
+        with f3:
+            dt_ini_novo = st.date_input("Data de início", value=hoje, format="DD/MM/YYYY", key=f"nc_dt_{ver}")
+        with f4:
+            val_ini_novo = st.number_input("Valor liberado (R$)", min_value=0.01, value=1000.0, step=100.0, format="%.2f", key=f"nc_val_{ver}")
+        with f5:
+            taxa_nova = st.number_input("Taxa de juros (%)", min_value=0.0, value=default_taxa, step=0.25, format="%.2f", key=f"nc_tax_{ver}")
+        with f6:
+            per_nova = st.selectbox("Periodicidade", PERIODICIDADES, index=idx_per, key=f"nc_per_{ver}")
+
+        # Prévia em tempo real antes de salvar
+        val_dec = arredondar(val_ini_novo)
+        taxa_dec = Decimal(str(round(taxa_nova, 4)))
+        cli_obj = mapa_cli[cid_sel]
+        calc_prev = calcular_evolucao_saldo(
+            valor_inicial=val_dec,
+            taxa_percentual=taxa_dec,
+            data_inicio=dt_ini_novo,
+            periodicidade=per_nova,
+            pagamentos=[],
+            data_referencia=dt_ini_novo,
+            ajustes=[],
+        )
+        msg_prev = gerar_mensagem_novo_contrato(
+            nome_cliente=cli_obj["nome"],
+            valor_inicial=val_dec,
+            taxa_percentual=taxa_dec,
+            periodicidade=per_nova,
+            data_inicio=dt_ini_novo,
+            primeiro_vencimento=calc_prev["proxima_capitalizacao"],
+            juro_primeiro_periodo=calc_prev["juro_proximo_periodo"],
+            descricao=desc_novo.strip(),
+        )
+
+        st.markdown("**Prévia antes de registrar**")
+        pv1, pv2, pv3 = st.columns(3)
+        pv1.metric("1º vencimento", calc_prev["proxima_capitalizacao"].strftime("%d/%m/%Y"))
+        pv2.metric("Juro previsto (1º período)", fmt_brl(calc_prev["juro_proximo_periodo"]))
+        d2 = avancar_data(dt_ini_novo, per_nova, 2).strftime("%d/%m/%Y")
+        d3 = avancar_data(dt_ini_novo, per_nova, 3).strftime("%d/%m/%Y")
+        pv3.metric("Próximos ciclos", f"{d2} · {d3}")
+
+        st.caption("Prévia da mensagem do WhatsApp:")
+        st.code(msg_prev, language=None)
+
+        btn_c1, btn_c2 = st.columns([2, 1])
+        with btn_c1:
+            criar_btn = st.button("Registrar contrato", type="primary", use_container_width=True)
+        with btn_c2:
+            st.button(
+                "➕ Cadastrar outro cliente",
+                key="nc_go_cli",
+                on_click=lambda: st.session_state.update({"ir_para_aba": "Clientes"}),
+                use_container_width=True,
+            )
+
+        if criar_btn:
+            with SessionLocal() as db:
+                novo = Contrato(
+                    cliente_id=cid_sel,
+                    descricao=desc_novo.strip() or None,
+                    data_inicio=dt_ini_novo,
+                    valor_inicial=val_dec,
+                    taxa_juros=taxa_dec,
+                    periodicidade=per_nova,
+                )
+                db.add(novo)
+                db.commit()
+                db.refresh(novo)
+
+            st.session_state["ultimo_contrato_zap"] = {
+                "telefone": cli_obj["telefone"],
+                "mensagem": msg_prev,
+            }
+            st.session_state["novo_con_ver"] = ver + 1
+            st.rerun()
+
+
+# ------------------------------------------------------------------------------
+# ABA 5: BI & BACKUP (FORMATO DO BACKUP INALTERADO)
+# ------------------------------------------------------------------------------
+elif aba == "BI & Backup":
+    total_liberado = sum((c["valor_inicial"] for c in contratos), Decimal("0.00"))
+    total_recebido = sum((p["valor"] for p in todos_pagamentos), Decimal("0.00"))
+    saldo_aberto = sum((c["calc"]["saldo_devedor"] for c in ativos), Decimal("0.00"))
+    juros_mes_atual = sum(
+        (
+            cap["juro"]
+            for c in contratos
+            for cap in c["calc"]["capitalizacoes"]
+            if cap["data"].year == data_ref.year and cap["data"].month == data_ref.month
+        ),
+        Decimal("0.00"),
+    )
+    recebido_mes_atual = sum(
+        (
+            p["valor"]
+            for p in todos_pagamentos
+            if p["data"].year == data_ref.year and p["data"].month == data_ref.month
+        ),
+        Decimal("0.00"),
+    )
+    vencidos_bi = [c for c in ativos if c["calc"]["situacao"] == "vencido"]
+    saldo_vencido = sum((c["calc"]["saldo_devedor"] for c in vencidos_bi), Decimal("0.00"))
+    perc_atraso = (float(saldo_vencido) / float(saldo_aberto) * 100.0) if float(saldo_aberto) > 0 else 0.0
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Capital liberado", fmt_brl(total_liberado))
+    k2.metric("Recebido (histórico)", fmt_brl(total_recebido))
+    k3.metric("Saldo em aberto", fmt_brl(saldo_aberto))
+    k4.metric(
+        f"Recebido em {data_ref.strftime('%m/%Y')}",
+        fmt_brl(recebido_mes_atual),
+        f"Juros do mês: {fmt_brl(juros_mes_atual)}",
+        delta_color="off",
+    )
+    k5.metric(
+        "Em atraso (saldo)",
+        fmt_brl(saldo_vencido),
+        f"{perc_atraso:.1f}% da carteira".replace(".", ","),
+        delta_color="inverse" if vencidos_bi else "off",
+    )
+
+    janela_meses = st.selectbox("Janela dos gráficos mensais", [6, 12, 24], index=1, format_func=lambda m: f"Últimos {m} meses")
+
+    # Comparativo Recebido x Juros apurados por mês
+    mapa_rec: dict[str, float] = {}
+    mapa_jur: dict[str, float] = {}
+    for p in todos_pagamentos:
+        ch = p["data"].strftime("%Y-%m")
+        mapa_rec[ch] = mapa_rec.get(ch, 0.0) + float(p["valor"])
+    for c in contratos:
+        for cap in c["calc"]["capitalizacoes"]:
+            ch = cap["data"].strftime("%Y-%m")
+            mapa_jur[ch] = mapa_jur.get(ch, 0.0) + float(cap["juro"])
+
+    meses_todos = sorted(set(mapa_rec.keys()) | set(mapa_jur.keys()))[-janela_meses:]
+    g1, g2 = st.columns(2)
+    with g1:
+        st.markdown("**Recebido x Juros apurados por mês**")
+        if meses_todos:
+            fig_comp = go.Figure(
+                data=[
+                    go.Bar(
+                        name="Recebido",
+                        x=meses_todos,
+                        y=[round(mapa_rec.get(m, 0.0), 2) for m in meses_todos],
+                        marker_color="#0F766E",
+                    ),
+                    go.Bar(
+                        name="Juros apurados",
+                        x=meses_todos,
+                        y=[round(mapa_jur.get(m, 0.0), 2) for m in meses_todos],
+                        marker_color="#D97706",
+                    ),
+                ]
+            )
+            fig_comp.update_layout(
+                barmode="group",
+                paper_bgcolor="#FFFFFF",
+                plot_bgcolor="#FFFFFF",
+                font=dict(color="#0F172A"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                xaxis=dict(title="", tickfont=dict(color="#0F172A")),
+                yaxis=dict(title="R$", gridcolor="#E2E8F0", tickfont=dict(color="#0F172A")),
+                margin=dict(l=10, r=10, t=30, b=10),
+            )
+            st.plotly_chart(fig_comp, use_container_width=True)
+        else:
+            st.info("Ainda não há dados mensais para exibir.")
+
+    with g2:
+        st.markdown("**Maiores saldos em aberto por cliente**")
+        if ativos:
+            por_cli: dict[str, float] = {}
+            for c in ativos:
+                por_cli[c["cliente_nome"]] = por_cli.get(c["cliente_nome"], 0.0) + float(c["calc"]["saldo_devedor"])
+            df_rank = (
+                pd.DataFrame([{"Cliente": k, "Saldo": v} for k, v in por_cli.items()])
+                .sort_values("Saldo", ascending=True)
+                .tail(10)
+            )
+            fig_rk = px.bar(df_rank, x="Saldo", y="Cliente", orientation="h", text_auto=".2f", color_discrete_sequence=["#0284C7"])
+            fig_rk.update_layout(
+                paper_bgcolor="#FFFFFF",
+                plot_bgcolor="#FFFFFF",
+                font=dict(color="#0F172A"),
+                xaxis=dict(title="R$", gridcolor="#E2E8F0", tickfont=dict(color="#0F172A")),
+                yaxis=dict(title="", tickfont=dict(color="#0F172A")),
+                margin=dict(l=10, r=10, t=20, b=10),
+            )
+            st.plotly_chart(fig_rk, use_container_width=True)
+        else:
+            st.info("Nenhum saldo em aberto no momento.")
+
+    g3, g4 = st.columns(2)
+    with g3:
+        st.markdown("**Saldo em aberto por cidade**")
+        if ativos:
+            por_cid: dict[str, float] = {}
+            for c in ativos:
+                nome_cid = c["cliente_cidade"].strip() or "Sem cidade"
+                por_cid[nome_cid] = por_cid.get(nome_cid, 0.0) + float(c["calc"]["saldo_devedor"])
+            df_cid = (
+                pd.DataFrame([{"Cidade": k, "Saldo": v} for k, v in por_cid.items()])
+                .sort_values("Saldo", ascending=True)
+                .tail(10)
+            )
+            fig_cid = px.bar(df_cid, x="Saldo", y="Cidade", orientation="h", text_auto=".2f", color_discrete_sequence=["#0D9488"])
+            fig_cid.update_layout(
+                paper_bgcolor="#FFFFFF",
+                plot_bgcolor="#FFFFFF",
+                font=dict(color="#0F172A"),
+                xaxis=dict(title="R$", gridcolor="#E2E8F0", tickfont=dict(color="#0F172A")),
+                yaxis=dict(title="", tickfont=dict(color="#0F172A")),
+                margin=dict(l=10, r=10, t=20, b=10),
+            )
+            st.plotly_chart(fig_cid, use_container_width=True)
+        else:
+            st.info("Nenhum saldo em aberto.")
+
+    with g4:
+        st.markdown("**Distribuição por periodicidade**")
+        if ativos:
+            por_per: dict[str, float] = {}
+            for c in ativos:
+                por_per[c["periodicidade"]] = por_per.get(c["periodicidade"], 0.0) + float(c["calc"]["saldo_devedor"])
+            df_per = pd.DataFrame([{"Periodicidade": k, "Saldo": v} for k, v in por_per.items()]).sort_values("Saldo", ascending=False)
+            fig_per = px.bar(df_per, x="Periodicidade", y="Saldo", text_auto=".2f", color_discrete_sequence=["#6366F1"])
+            fig_per.update_layout(
+                paper_bgcolor="#FFFFFF",
+                plot_bgcolor="#FFFFFF",
+                font=dict(color="#0F172A"),
+                xaxis=dict(title="", tickfont=dict(color="#0F172A")),
+                yaxis=dict(title="R$", gridcolor="#E2E8F0", tickfont=dict(color="#0F172A")),
+                margin=dict(l=10, r=10, t=20, b=10),
+            )
+            st.plotly_chart(fig_per, use_container_width=True)
+        else:
+            st.info("Nenhum saldo em aberto.")
+
+    t1, t2 = st.columns(2)
+    with t1:
+        st.markdown("**Maiores atrasos**")
+        if vencidos_bi:
+            df_atr = pd.DataFrame(
+                [
+                    {
+                        "Cliente": c["cliente_nome"],
+                        "Cidade": c["cliente_cidade"] or "—",
+                        "Atraso (d)": c["calc"]["dias_atraso"],
+                        "Cobrar (R$)": float(c["calc"]["valor_cobranca"]),
+                        "Saldo (R$)": float(c["calc"]["saldo_devedor"]),
+                    }
+                    for c in sorted(vencidos_bi, key=lambda x: (-x["calc"]["dias_atraso"], -float(x["calc"]["saldo_devedor"])))
+                ]
+            )
+            st.dataframe(
+                df_atr,
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Cobrar (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                    "Saldo (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                },
+            )
+        else:
+            st.success("Nenhum contrato em atraso!")
+
+    with t2:
+        st.markdown(f"**Recebimentos de {data_ref.strftime('%m/%Y')}**")
+        pags_mes = [
+            p
+            for p in todos_pagamentos
+            if p["data"].year == data_ref.year and p["data"].month == data_ref.month
+        ]
+        if pags_mes:
+            df_pm = pd.DataFrame(
+                [
+                    {
+                        "Data": p["data"].strftime("%d/%m/%Y"),
+                        "Cliente": p["cliente_nome"],
+                        "Valor (R$)": float(p["valor"]),
+                        "Obs.": p["observacao"] or "—",
+                    }
+                    for p in sorted(pags_mes, key=lambda x: x["data"], reverse=True)
+                ]
+            )
+            st.dataframe(
+                df_pm,
+                hide_index=True,
+                use_container_width=True,
+                column_config={"Valor (R$)": st.column_config.NumberColumn(format="R$ %.2f")},
+            )
+        else:
+            st.info("Nenhum recebimento no mês de referência.")
+
+    st.divider()
+    st.markdown("### 📦 Cópias de segurança (Backup)")
+    st.caption("Baixe os arquivos e guarde no seu PC, WhatsApp privado ou e-mail.")
+    stamp = hoje.strftime("%Y%m%d")
+    dl1, dl2 = st.columns(2)
+    with dl1:
+        st.download_button(
+            "⬇️ Baixar Backup Excel (.xlsx)",
+            data=_gerar_excel_backup(clientes, contratos, todos_pagamentos, todos_ajustes),
+            file_name=f"backup_contratos_{stamp}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+    with dl2:
+        st.download_button(
+            "⬇️ Baixar Backup Completo (.json)",
+            data=_gerar_json_backup(clientes, contratos, todos_pagamentos, todos_ajustes),
+            file_name=f"backup_contratos_{stamp}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
