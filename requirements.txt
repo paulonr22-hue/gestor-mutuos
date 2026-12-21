@@ -1,0 +1,6 @@
+streamlit
+sqlalchemy
+pandas
+plotly
+openpyxl
+psycopg2-binary
