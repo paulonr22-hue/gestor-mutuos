@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.db
+*.sqlite
+*.sqlite3
+.env
+.streamlit/secrets.toml
+.venv/
+venv/
+*.xlsx
+*.json
+*.json.gz
