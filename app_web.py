@@ -476,7 +476,8 @@ def agora_fortaleza() -> datetime:
 
 
 def hoje_brasil() -> date:
-    return hoje_fortaleza().date()
+    dt = agora_fortaleza()
+    return dt.date() if isinstance(dt, datetime) else dt
 
 
 def fmt_dt_fortaleza(dt_val) -> str:
