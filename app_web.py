@@ -4161,6 +4161,10 @@ def render_aba_bi(hoje_ref: date):
         st.dataframe(df_rk, use_container_width=True, hide_index=True)
         _bi_render_downloads(df_rk, "ranking_clientes", "rk", hoje_ref)
 
+
+# ------------------------------------------------------------------------------
+# FLUXO PRINCIPAL DAS ABAS (fora de render_aba_bi)
+# ------------------------------------------------------------------------------
 elif aba == "BI":
     render_aba_bi(hoje)
 
