@@ -4088,4 +4088,3 @@ elif aba == "Sistema":
                 )
         else:
             st.caption("Nenhuma exclusão lógica registrada.")
-
