@@ -4159,12 +4159,14 @@ def render_aba_bi(hoje_ref: date):
            "Alerta de Rolagem (>=3x só juros)": f'⚠️ Sim ({g["seq_j"]}x)' if g["rolagem"] else "Não",
         } for cli, g in sorted(rk_map.items(), key=lambda x: x[1]["t_praca"], reverse=True)])
         st.dataframe(df_rk, use_container_width=True, hide_index=True)
+st.dataframe(df_rk, use_container_width=True, hide_index=True)
         _bi_render_downloads(df_rk, "ranking_clientes", "rk", hoje_ref)
+        return
+```[cite: 37]
 
+E, **fora** de `render_aba_bi` (colado à margem esquerda, no `if/elif` principal das abas da aplicação — logo após o `def render_aba_bi(...)` terminar), coloque:
 
-# ------------------------------------------------------------------------------
-# FLUXO PRINCIPAL DAS ABAS (fora de render_aba_bi)
-# ------------------------------------------------------------------------------
+```python
 elif aba == "BI":
     render_aba_bi(hoje)
 
@@ -4173,6 +4175,11 @@ elif aba == "BI":
 # ------------------------------------------------------------------------------
 elif aba == "Sistema":
     st.markdown(f"### Sistema & Diagnóstico ({APP_VERSION})")
+```[cite: 36, 37]
+
+Em resumo:
+* Apague `elif aba == "BI":` e `render_aba_bi(hoje)` que estão nas linhas 4168–4169[cite: 37].
+* Garanta que `elif aba == "BI":` e `elif aba == "Sistema":` ficam **fora** de qualquer `def` (sem espaços à esquerda)[cite: 36, 37].
     ok_db, lat_ms, det_db = testar_conexao()
     agora_f = agora_fortaleza()
     agora_u = datetime.now(timezone.utc)
