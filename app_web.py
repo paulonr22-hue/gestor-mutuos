@@ -1248,6 +1248,19 @@ def _limpar_filtros_cob() -> None:
     st.session_state["ordem_cob"] = "Mais urgentes (vencimento)"
 
 
+def _limpar_filtros_bx() -> None:
+    st.session_state["busca_bx"] = ""
+    st.session_state["filtro_bx"] = "Próx. 7 dias (incl. vencidos)"
+    st.session_state["filtro_cid_bx"] = "Todas"
+    st.session_state["filtro_per_bx"] = "Todas"
+    st.session_state["filtro_atraso_bx"] = "Todos"
+    st.session_state["ordem_bx"] = "Mais urgentes (vencimento)"
+    st.session_state["bx_usar_venc"] = False
+    st.session_state["bx_venc_de_inp"] = None
+    st.session_state["bx_venc_ate_inp"] = None
+    st.session_state["bx_val_min_inp"] = 0.0
+
+
 def _limpar_filtros_con() -> None:
     st.session_state["sel_cli_contrato"] = 0
     st.session_state["sel_status_con"] = "Todos"
@@ -1867,7 +1880,12 @@ elif aba == "Baixas":
     with st.expander("📦 Backup diário e contingência", expanded=True):
         _render_painel_backup("baixas", ativos, hoje)
 
-    bc_f1, bc_f2 = st.columns([2.2, 1.5])
+    ontem_ref = data_ref - timedelta(days=1)
+
+    if st.session_state.get("filtro_cid_bx") not in opcoes_cid:
+        st.session_state["filtro_cid_bx"] = "Todas"
+
+    bc_f1, bc_f2, bc_f3 = st.columns([2.2, 1.6, 1.2])
     with bc_f1:
         busca_bx = st.text_input(
             "Buscar contrato para dar baixa",
@@ -1877,13 +1895,78 @@ elif aba == "Baixas":
     with bc_f2:
         filtro_bx = st.selectbox(
             "Filtrar lista",
-            ["Vencidos e hoje", "Próx. 7 dias (incl. vencidos)", "Todos em aberto"],
-            index=1,
+            [
+                "Cobranças do dia anterior",
+                "Vencidos e hoje",
+                "Próx. 7 dias (incl. vencidos)",
+                "Todos em aberto",
+            ],
+            index=2,
             key="filtro_bx",
         )
+    with bc_f3:
+        filtro_cid_bx = st.selectbox("Cidade", opcoes_cid, key="filtro_cid_bx")
+
+    bc_f4, bc_f5, bc_f6, bc_f7 = st.columns([1.2, 1.4, 1.5, 0.9])
+    with bc_f4:
+        filtro_per_bx = st.selectbox("Periodicidade", ["Todas"] + PERIODICIDADES, key="filtro_per_bx")
+    with bc_f5:
+        filtro_atraso_bx = st.selectbox(
+            "Faixa de atraso",
+            ["Todos", "Em dia / a vencer", "1–7 dias", "8–15 dias", "16–30 dias", "+30 dias"],
+            key="filtro_atraso_bx",
+        )
+    with bc_f6:
+        ordem_bx = st.selectbox(
+            "Ordenar por",
+            [
+                "Mais urgentes (vencimento)",
+                "Maior valor a cobrar",
+                "Maior saldo devedor",
+                "Maior atraso",
+                "Nome (A–Z)",
+            ],
+            key="ordem_bx",
+        )
+    with bc_f7:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.button("Limpar", key="limpar_bx", on_click=_limpar_filtros_bx, use_container_width=True)
+
+    with st.expander("🎛️ Filtros avançados de cobrança (vencimento e valor)", expanded=False):
+        ba1, ba2, ba3 = st.columns([1.2, 1.2, 1.2])
+        with ba1:
+            usar_venc_bx = st.checkbox("Filtrar por intervalo de vencimento", value=False, key="bx_usar_venc")
+        with ba2:
+            if st.session_state.get("bx_venc_de_inp") is None:
+                st.session_state["bx_venc_de_inp"] = ontem_ref
+            venc_de_bx = st.date_input(
+                "Vencimento de",
+                format="DD/MM/YYYY",
+                disabled=not usar_venc_bx,
+                key="bx_venc_de_inp",
+            )
+        with ba3:
+            if st.session_state.get("bx_venc_ate_inp") is None:
+                st.session_state["bx_venc_ate_inp"] = data_ref
+            venc_ate_bx = st.date_input(
+                "Vencimento até",
+                format="DD/MM/YYYY",
+                disabled=not usar_venc_bx,
+                key="bx_venc_ate_inp",
+            )
+        ba4, ba5 = st.columns([1.2, 2.4])
+        with ba4:
+            val_min_bx = st.number_input("Valor a cobrar mínimo (R$)", min_value=0.0, value=0.0, step=10.0, format="%.2f", key="bx_val_min_inp")
+        with ba5:
+            st.caption(
+                f"Dica: o filtro **Cobranças do dia anterior** pega vencimentos em **{ontem_ref.strftime('%d/%m/%Y')}** "
+                "e já sugere essa data como padrão na baixa do contrato."
+            )
 
     lista_bx = ativos
-    if filtro_bx == "Vencidos e hoje":
+    if filtro_bx == "Cobranças do dia anterior":
+        lista_bx = [c for c in lista_bx if c["calc"]["data_cobranca"] == ontem_ref]
+    elif filtro_bx == "Vencidos e hoje":
         lista_bx = [c for c in lista_bx if c["calc"]["situacao"] in ("vencido", "hoje")]
     elif filtro_bx == "Próx. 7 dias (incl. vencidos)":
         lista_bx = [
@@ -1892,6 +1975,29 @@ elif aba == "Baixas":
             if c["calc"]["situacao"] in ("vencido", "hoje")
             or 0 < (c["calc"]["data_cobranca"] - data_ref).days <= 7
         ]
+
+    lista_bx = [c for c in lista_bx if _match_cidade(c["cliente_cidade"], filtro_cid_bx)]
+    if filtro_per_bx != "Todas":
+        lista_bx = [c for c in lista_bx if c["periodicidade"] == filtro_per_bx]
+
+    if filtro_atraso_bx == "Em dia / a vencer":
+        lista_bx = [c for c in lista_bx if c["calc"]["dias_atraso"] == 0]
+    elif filtro_atraso_bx == "1–7 dias":
+        lista_bx = [c for c in lista_bx if 1 <= c["calc"]["dias_atraso"] <= 7]
+    elif filtro_atraso_bx == "8–15 dias":
+        lista_bx = [c for c in lista_bx if 8 <= c["calc"]["dias_atraso"] <= 15]
+    elif filtro_atraso_bx == "16–30 dias":
+        lista_bx = [c for c in lista_bx if 16 <= c["calc"]["dias_atraso"] <= 30]
+    elif filtro_atraso_bx == "+30 dias":
+        lista_bx = [c for c in lista_bx if c["calc"]["dias_atraso"] > 30]
+
+    if usar_venc_bx:
+        d_min_v, d_max_v = (venc_de_bx, venc_ate_bx) if venc_de_bx <= venc_ate_bx else (venc_ate_bx, venc_de_bx)
+        lista_bx = [c for c in lista_bx if d_min_v <= c["calc"]["data_cobranca"] <= d_max_v]
+
+    if val_min_bx > 0:
+        min_dec = Decimal(str(round(val_min_bx, 2)))
+        lista_bx = [c for c in lista_bx if c["calc"]["valor_cobranca"] >= min_dec]
 
     if busca_bx:
         lista_bx = [
@@ -1911,7 +2017,28 @@ elif aba == "Baixas":
         ]
 
     ordem_sit = {"vencido": 0, "hoje": 1, "em_dia": 2, "futuro": 3}
-    lista_bx = sorted(lista_bx, key=lambda c: (ordem_sit.get(c["calc"]["situacao"], 9), c["calc"]["data_cobranca"], c["id"]))
+    if ordem_bx == "Mais urgentes (vencimento)":
+        lista_bx = sorted(lista_bx, key=lambda c: (ordem_sit.get(c["calc"]["situacao"], 9), c["calc"]["data_cobranca"], c["id"]))
+    elif ordem_bx == "Maior valor a cobrar":
+        lista_bx = sorted(lista_bx, key=lambda c: (-float(c["calc"]["valor_cobranca"]), c["calc"]["data_cobranca"], c["id"]))
+    elif ordem_bx == "Maior saldo devedor":
+        lista_bx = sorted(lista_bx, key=lambda c: (-float(c["calc"]["saldo_devedor"]), c["calc"]["data_cobranca"], c["id"]))
+    elif ordem_bx == "Maior atraso":
+        lista_bx = sorted(lista_bx, key=lambda c: (-c["calc"]["dias_atraso"], -float(c["calc"]["valor_cobranca"]), c["id"]))
+    else:
+        lista_bx = sorted(lista_bx, key=lambda c: (norm_busca(c["cliente_nome"]), c["calc"]["data_cobranca"], c["id"]))
+
+    if filtro_bx == "Cobranças do dia anterior":
+        data_padrao_baixa = ontem_ref
+        st.markdown(
+            f"<div class='info-strip'>Filtro <b>Cobranças do dia anterior</b> ativo "
+            f"(vencimento em <b>{ontem_ref.strftime('%d/%m/%Y')}</b>) · "
+            f"Data padrão da baixa: <b>{data_padrao_baixa.strftime('%d/%m/%Y')}</b> · "
+            f"<b>{len(lista_bx)}</b> contrato(s)</div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        data_padrao_baixa = data_ref
 
     if not lista_bx:
         st.info("Nenhum contrato encontrado para dar baixa com esse filtro.")
@@ -1963,9 +2090,10 @@ elif aba == "Baixas":
                     st.session_state[ch_v] = max(0.01, round(dv, 2))
                 if ch_o not in st.session_state:
                     st.session_state[ch_o] = f"Juro venc. {calc['data_cobranca'].strftime('%d/%m/%Y')}"
-                if st.session_state.get(ch_d_ref) != (filtro_bx, data_ref):
-                    st.session_state[ch_d] = data_ref
-                    st.session_state[ch_d_ref] = (filtro_bx, data_ref)
+                assinatura_data_bx = (filtro_bx, data_padrao_baixa)
+                if st.session_state.get(ch_d_ref) != assinatura_data_bx:
+                    st.session_state[ch_d] = data_padrao_baixa
+                    st.session_state[ch_d_ref] = assinatura_data_bx
 
                 i1, i2, i3, i4 = st.columns([1.2, 1.2, 2.2, 1.2])
                 with i1:
@@ -2029,6 +2157,7 @@ elif aba == "Baixas":
 
 
 # ------------------------------------------------------------------------------
+
 # ABA 3: CONTRATOS & EXTRATOS
 # ------------------------------------------------------------------------------
 elif aba == "Contratos & Extratos":
