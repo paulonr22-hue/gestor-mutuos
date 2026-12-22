@@ -4161,7 +4161,8 @@ def render_aba_bi(hoje_ref: date):
         st.dataframe(df_rk, use_container_width=True, hide_index=True)
         _bi_render_downloads(df_rk, "ranking_clientes", "rk", hoje_ref)
 
-
+elif aba == "BI":
+    render_aba_bi(hoje)
 
 # ------------------------------------------------------------------------------
 # ABA 8: SISTEMA / DIAGNÓSTICO (SOMENTE LEITURA + BACKUP + AUDITORIA)
