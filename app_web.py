@@ -4156,14 +4156,11 @@ def render_aba_bi(hoje_ref: date):
             "Lucro Gerado (Juros Pagos)": fmt_brl(g["j_pg"]),
             "Saldo Líquido (Payback)": fmt_brl(g["s_liq"]),
             "Nº Atrasos": g["atrasos"],
-            "Alerta de Rolagem (>=3x só juros)": f"⚠️ Sim ({g['seq_j']}x)" if g["rolagem"] else "Não",
+           "Alerta de Rolagem (>=3x só juros)": f'⚠️ Sim ({g["seq_j"]}x)' if g["rolagem"] else "Não",
         } for cli, g in sorted(rk_map.items(), key=lambda x: x[1]["t_praca"], reverse=True)])
         st.dataframe(df_rk, use_container_width=True, hide_index=True)
         _bi_render_downloads(df_rk, "ranking_clientes", "rk", hoje_ref)
 
-
-elif aba == "BI":
-    render_aba_bi(hoje)
 
 
 # ------------------------------------------------------------------------------
