@@ -8,7 +8,7 @@ import time
 import unicodedata
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
 import pandas as pd
@@ -480,6 +480,35 @@ def hoje_brasil() -> date:
     return dt.date() if isinstance(dt, datetime) else dt
 
 
+def _para_date(val, padrao: date | None = None) -> date:
+    if isinstance(val, date) and not isinstance(val, datetime):
+        return val
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, str) and val.strip():
+        try:
+            return date.fromisoformat(val.strip()[:10])
+        except Exception:
+            pass
+    return padrao or hoje_brasil()
+
+
+def to_decimal(val, padrao: str = "0.00") -> Decimal:
+    if isinstance(val, Decimal):
+        return val
+    if val is None or val == "":
+        return Decimal(padrao)
+    try:
+        return Decimal(str(val).replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return Decimal(padrao)
+
+
+def _sem_acento(texto: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(texto or ""))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
+
 def fmt_dt_fortaleza(dt_val) -> str:
     if not dt_val:
         return "—"
@@ -500,8 +529,7 @@ def fmt_dt_fortaleza(dt_val) -> str:
 
 
 def norm_busca(texto: str) -> str:
-    norm = unicodedata.normalize("NFKD", str(texto or ""))
-    return "".join(ch for ch in norm if not unicodedata.combining(ch)).strip().lower()
+    return _sem_acento(texto).strip().lower()
 
 
 def somente_digitos(texto: str) -> str:
@@ -576,12 +604,7 @@ def _rotacionar_req_token(chave_ss: str) -> None:
 # Planilha enxuta de contingência (15 dias) — SOMENTE sob demanda
 # ------------------------------------------------------------------------------
 def gerar_planilha_15dias_xlsx(ativos: list[dict], hoje_ref: date) -> tuple[bytes, int]:
-    """Gera planilha propositalmente enxuta para cobrança em 15 dias.
-
-    Exatamente 1 aba e 7 colunas:
-    Vencimento | Cliente | Telefone | ID Contrato | Valor a cobrar | Pago? | Obs
-    Sem fórmulas, sem resumo, sem divisão capital/juros, sem contratos >15 dias.
-    """
+    """Gera planilha propositalmente enxuta para cobrança em 15 dias."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -1007,7 +1030,7 @@ def _carregar_carteira(
                 for k in chaves_orm
             ]
 
-            contratos = []
+            contratos_lista = []
             todos_pagamentos = []
             todos_ajustes = []
 
@@ -1060,7 +1083,7 @@ def _carregar_carteira(
                     p["capital_pago"] = al["capital_pago"] if al else Decimal("0.00")
                     p["excedente_pago"] = al["excedente_pago"] if al else Decimal("0.00")
 
-                contratos.append(
+                contratos_lista.append(
                     {
                         "id": c.id,
                         "cliente_id": c.cliente_id,
@@ -1084,7 +1107,7 @@ def _carregar_carteira(
                 todos_pagamentos.extend(pags)
                 todos_ajustes.extend(ajs)
 
-            return clientes, contratos, todos_pagamentos, todos_ajustes, chaves_pix
+            return clientes, contratos_lista, todos_pagamentos, todos_ajustes, chaves_pix
 
     return executar_com_retry(_query, tentativas=3, espera_base=1.5)
 
@@ -1433,6 +1456,7 @@ with st.sidebar:
         + ("Banco ativo: **Nuvem (PostgreSQL)**" if is_postgres() else "Banco ativo: **Local (SQLite)**")
     )
     if st.button("🔄 Sincronizar dados", use_container_width=True):
+        st.cache_data.clear()
         st.rerun()
     st.divider()
     if st.button("Sair", use_container_width=True):
@@ -1855,6 +1879,7 @@ if aba == "Cobranças":
                         _rotacionar_req_token(tok_key)
                         st.session_state.pop(chave_val, None)
                         st.session_state.pop(chave_obs, None)
+                        st.cache_data.clear()
                         st.rerun()
 
 
@@ -1981,6 +2006,7 @@ elif aba == "Baixas":
                     _rotacionar_req_token(tok_k)
                     st.session_state.pop(ch_v, None)
                     st.session_state.pop(ch_o, None)
+                    st.cache_data.clear()
                     st.rerun()
 
     st.divider()
@@ -2398,6 +2424,7 @@ elif aba == "Contratos & Extratos":
                         _rotacionar_req_token(tok_con_k)
                         st.session_state.pop(ch_v, None)
                         st.session_state.pop(ch_o, None)
+                        st.cache_data.clear()
                         st.rerun()
 
                     st.markdown("**Lançar ajuste de saldo (desconto ou acréscimo)**")
@@ -2446,6 +2473,7 @@ elif aba == "Contratos & Extratos":
                                 )
                                 db.commit()
                             _rotacionar_req_token(tok_aj_k)
+                            st.cache_data.clear()
                             st.success("Ajuste registrado.")
                             st.rerun()
                         except IntegrityError:
@@ -2512,6 +2540,7 @@ elif aba == "Contratos & Extratos":
                                             db=db,
                                         )
                                         db.commit()
+                                st.cache_data.clear()
                                 st.success("Pagamento atualizado.")
                                 st.rerun()
 
@@ -2535,6 +2564,7 @@ elif aba == "Contratos & Extratos":
                                             podar=True,
                                         )
                                         db.commit()
+                                st.cache_data.clear()
                                 st.rerun()
 
                     st.divider()
@@ -2579,6 +2609,7 @@ elif aba == "Contratos & Extratos":
                                             db=db,
                                         )
                                         db.commit()
+                                st.cache_data.clear()
                                 st.success("Ajuste atualizado.")
                                 st.rerun()
 
@@ -2602,6 +2633,7 @@ elif aba == "Contratos & Extratos":
                                             podar=True,
                                         )
                                         db.commit()
+                                st.cache_data.clear()
                                 st.rerun()
 
                 with sub4:
@@ -2683,6 +2715,7 @@ elif aba == "Contratos & Extratos":
                                 db.commit()
                         st.session_state.pop(f"pix_cob_{c['id']}", None)
                         st.session_state.pop(f"pix_ext_{c['id']}", None)
+                        st.cache_data.clear()
                         st.success("Contrato atualizado.")
                         st.rerun()
 
@@ -2707,6 +2740,7 @@ elif aba == "Contratos & Extratos":
                                     podar=True,
                                 )
                                 db.commit()
+                        st.cache_data.clear()
                         st.rerun()
 
 
@@ -2818,6 +2852,7 @@ elif aba == "Clientes":
                     st.session_state["cliente_recem_criado"] = {"id": novo_cli.id, "nome": novo_cli.nome}
                     for k_limp in ("n_cli_nome", "n_cli_tel", "n_cli_cid", "n_cli_doc", "n_cli_email", "n_cli_rua"):
                         st.session_state.pop(k_limp, None)
+                    st.cache_data.clear()
                     st.rerun()
 
     cl1, cl2, cl3 = st.columns([2.2, 1.3, 1.4])
@@ -3008,6 +3043,7 @@ elif aba == "Clientes":
                                 obj_cli.rua = e_rua.strip() or None
                                 registrar_log("INFO", "cliente_editado", f"cli_id={cli['id']} | {e_nome.strip()}", db=db)
                                 db.commit()
+                        st.cache_data.clear()
                         st.success("Dados atualizados.")
                         st.rerun()
 
@@ -3024,6 +3060,7 @@ elif aba == "Clientes":
                                 obj_cli.excluido_em = utcnow()
                                 registrar_log("WARN", "cliente_excluido", f"cli_id={cli['id']} | {cli['nome']}", db=db, podar=True)
                                 db.commit()
+                        st.cache_data.clear()
                         st.rerun()
 
 
@@ -3194,6 +3231,7 @@ elif aba == "Novo Contrato":
                     "mensagem": msg_prev,
                 }
                 st.session_state["novo_con_ver"] = ver + 1
+                st.cache_data.clear()
                 st.rerun()
             except IntegrityError:
                 _rotacionar_req_token(tok_nc_k)
@@ -3391,17 +3429,16 @@ elif aba == "Chaves Pix":
 
 # ------------------------------------------------------------------------------
 # ABA 7: BI (REFATORADA — FOTO x FILME + DECIMAL + JUROS PRIMEIRO + PLOTLY 2x2)
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 def _bi_to_excel_bytes(df: pd.DataFrame, nome_aba: str = "Dados") -> bytes:
     """Exporta DataFrame para bytes Excel (.xlsx) usando openpyxl."""
-    import io
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=nome_aba[:31])
     return buf.getvalue()
 
 
-def _bi_render_downloads(df: pd.DataFrame, prefixo: str, key_suffix: str):
+def _bi_render_downloads(df: pd.DataFrame, prefixo: str, key_suffix: str, hoje_ref: date):
     """Renderiza botões de exportação Excel (.xlsx) e CSV."""
     c_x, c_c, _ = st.columns([1.2, 1.0, 4.0])
     with c_x:
@@ -3409,7 +3446,7 @@ def _bi_render_downloads(df: pd.DataFrame, prefixo: str, key_suffix: str):
             st.download_button(
                 "📥 Exportar Excel (.xlsx)",
                 data=_bi_to_excel_bytes(df, prefixo),
-                file_name=f"{prefixo}_{hoje_fortaleza().strftime('%Y%m%d')}.xlsx",
+                file_name=f"{prefixo}_{hoje_ref.strftime('%Y%m%d')}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key=f"bi_xlsx_{key_suffix}",
                 use_container_width=True,
@@ -3419,7 +3456,7 @@ def _bi_render_downloads(df: pd.DataFrame, prefixo: str, key_suffix: str):
             st.download_button(
                 "📄 Exportar CSV",
                 data=df.to_csv(index=False, sep=";").encode("utf-8-sig"),
-                file_name=f"{prefixo}_{hoje_fortaleza().strftime('%Y%m%d')}.csv",
+                file_name=f"{prefixo}_{hoje_ref.strftime('%Y%m%d')}.csv",
                 mime="text/csv",
                 key=f"bi_csv_{key_suffix}",
                 use_container_width=True,
@@ -3450,33 +3487,86 @@ def _bi_classificar_tipo_pg(juros_pg: Decimal, capital_pg: Decimal) -> str:
 
 def _bi_construir_base(hoje_ref: date):
     """Constrói base consolidada da carteira consumindo exclusivamente financeiro.py (Decimal)."""
-    contratos = listar_contratos(incluir_quitados=True)
+    def _query_bi():
+        with SessionLocal() as db:
+            contratos_db = (
+                db.query(Contrato)
+                .filter(Contrato.ativo.is_(True))
+                .options(
+                    joinedload(Contrato.cliente),
+                    selectinload(Contrato.pagamentos),
+                    selectinload(Contrato.ajustes),
+                )
+                .order_by(Contrato.id.desc())
+                .all()
+            )
+            snapshot = []
+            for ct in contratos_db:
+                if not ct.cliente or not ct.cliente.ativo:
+                    continue
+                pags = [
+                    {
+                        "id": p.id,
+                        "data": p.data_pagamento,
+                        "valor": arredondar(to_decimal(p.valor)),
+                        "obs": p.observacao or "",
+                    }
+                    for p in ct.pagamentos
+                    if p.ativo
+                ]
+                ajs = [
+                    {
+                        "id": a.id,
+                        "data": a.data_ajuste,
+                        "tipo": a.tipo,
+                        "valor": arredondar(to_decimal(a.valor)),
+                        "motivo": a.motivo or "",
+                    }
+                    for a in ct.ajustes
+                    if a.ativo
+                ]
+                snapshot.append(
+                    {
+                        "id": ct.id,
+                        "cliente_nome": ct.cliente.nome,
+                        "cidade": ct.cliente.cidade or "Não informada",
+                        "periodicidade": (ct.periodicidade or "mensal").lower(),
+                        "data_inicio": _para_date(ct.data_inicio, hoje_ref),
+                        "valor_inicial": arredondar(to_decimal(ct.valor_inicial)),
+                        "taxa_percentual": to_decimal(ct.taxa_juros),
+                        "observacao": ct.descricao or "",
+                        "pagamentos": pags,
+                        "ajustes": ajs,
+                    }
+                )
+            return snapshot
+
+    contratos_snap = executar_com_retry(_query_bi, tentativas=3, espera_base=1.5)
+
     movs_saidas = []
     movs_entradas = []
     pos_contratos = []
     previsao_atrasos = []
-    mapa_rolagem = {}
 
-    for ct in contratos:
+    for ct in contratos_snap:
         cid = ct["id"]
-        cliente_nome = ct.get("cliente_nome", "—")
-        cidade = ct.get("cliente_cidade") or ct.get("cidade") or "Não informada"
-        periodicidade = (ct.get("periodicidade") or "mensal").lower()
-        status_ct = (ct.get("status") or "ativo").lower()
-        dt_ini = _para_date(ct.get("data_inicio") or hoje_ref)
-        val_ini = arredondar(to_decimal(ct.get("valor_inicial", 0)))
-        taxa = to_decimal(ct.get("taxa_percentual", 0))
+        cliente_nome = ct["cliente_nome"]
+        cidade = ct["cidade"]
+        periodicidade = ct["periodicidade"]
+        dt_ini = ct["data_inicio"]
+        val_ini = ct["valor_inicial"]
+        taxa = ct["taxa_percentual"]
+        pags = ct["pagamentos"]
+        ajs = ct["ajustes"]
 
-        pags = listar_pagamentos(cid)
-        ajs = listar_ajustes(cid)
         calc = calcular_evolucao_saldo(
             valor_inicial=val_ini,
             taxa_percentual=taxa,
-            periodicidade=periodicidade,
             data_inicio=dt_ini,
+            periodicidade=periodicidade,
             pagamentos=pags,
-            ajustes=ajs,
             data_referencia=hoje_ref,
+            ajustes=ajs,
         )
 
         # Saídas: contrato inicial + acréscimos (aportes)
@@ -3488,20 +3578,18 @@ def _bi_construir_base(hoje_ref: date):
             "data": dt_ini,
             "tipo": "Contrato Inicial",
             "valor": val_ini,
-            "obs": ct.get("observacao") or "",
+            "obs": ct["observacao"],
         })
         for a in ajs:
             if (a.get("tipo") or "").lower() in ("acrescimo", "acréscimo", "aporte"):
-                dt_a = _para_date(a.get("data"))
-                v_a = arredondar(to_decimal(a.get("valor", 0)))
                 movs_saidas.append({
                     "contrato_id": cid,
                     "cliente": cliente_nome,
                     "cidade": cidade,
                     "periodicidade": periodicidade.title(),
-                    "data": dt_a,
+                    "data": _para_date(a.get("data"), hoje_ref),
                     "tipo": "Aporte / Acréscimo",
-                    "valor": v_a,
+                    "valor": arredondar(to_decimal(a.get("valor", 0))),
                     "obs": a.get("motivo") or "",
                 })
 
@@ -3510,8 +3598,8 @@ def _bi_construir_base(hoje_ref: date):
         consec_juros = 0
         max_consec_juros = 0
         ultimo_pg_data = None
-        for p in sorted(alocados, key=lambda x: x["data"]):
-            dt_p = _para_date(p["data"])
+        for p in sorted(alocados, key=lambda x: _para_date(x["data"], hoje_ref)):
+            dt_p = _para_date(p["data"], hoje_ref)
             v_p = arredondar(to_decimal(p["valor"]))
             j_p = arredondar(to_decimal(p["juros_pago"]))
             c_p = arredondar(to_decimal(p["capital_pago"]))
@@ -3528,7 +3616,7 @@ def _bi_construir_base(hoje_ref: date):
                 "cliente": cliente_nome,
                 "cidade": cidade,
                 "periodicidade": periodicidade.title(),
-                "status_contrato": status_ct.title(),
+                "status_contrato": "Quitado" if calc["situacao"] == "quitado" else "Ativo",
                 "data": dt_p,
                 "valor": v_p,
                 "juros_pago": j_p,
@@ -3536,26 +3624,21 @@ def _bi_construir_base(hoje_ref: date):
                 "tipo": tipo_p,
                 "obs": p.get("obs") or "",
             })
-        mapa_rolagem[cid] = max(consec_juros, max_consec_juros)
 
-        principal_ab = arredondar(to_decimal(calc.get("principal_atual", 0)))
-        juros_ab = arredondar(to_decimal(calc.get("juros_em_aberto", 0)))
-        saldo_ab = arredondar(to_decimal(calc.get("saldo_atual", 0)))
-        juros_gerados = arredondar(to_decimal(calc.get("total_juros", 0)))
+        principal_ab = arredondar(to_decimal(calc.get("principal_aberto", 0)))
+        juros_ab = arredondar(to_decimal(calc.get("juros_aberto", 0)))
+        saldo_ab = arredondar(to_decimal(calc.get("saldo_devedor", 0)))
+        juros_gerados = arredondar(to_decimal(calc.get("juros_gerados_total", juros_ab)))
         juros_pagos = arredondar(to_decimal(calc.get("juros_recebidos_total", 0)))
         capital_pago = arredondar(to_decimal(calc.get("capital_recebido_total", 0)))
         total_pago = arredondar(to_decimal(calc.get("total_pago", 0)))
-        prox_venc = calc.get("proximo_vencimento")
+        prox_venc = calc.get("data_cobranca")
         if prox_venc:
-            prox_venc = _para_date(prox_venc)
+            prox_venc = _para_date(prox_venc, hoje_ref)
 
-        # Dias de atraso e previsão
-        dias_atraso = 0
-        if status_ct == "ativo" and saldo_ab > Decimal("0.01"):
-            if juros_ab > Decimal("0.01") and prox_venc and prox_venc < hoje_ref:
-                dias_atraso = max(0, (hoje_ref - prox_venc).days)
-            elif prox_venc and prox_venc < hoje_ref:
-                dias_atraso = max(0, (hoje_ref - prox_venc).days)
+        esta_quitado = calc["situacao"] == "quitado" or saldo_ab <= Decimal("0.01")
+        status_ct = "Quitado" if esta_quitado else "Ativo"
+        dias_atraso = int(calc.get("dias_atraso", 0)) if not esta_quitado else 0
 
         total_aportado = arredondar(
             val_ini + sum(
@@ -3570,7 +3653,7 @@ def _bi_construir_base(hoje_ref: date):
             "cliente": cliente_nome,
             "cidade": cidade,
             "periodicidade": periodicidade.title(),
-            "status": status_ct.title(),
+            "status": status_ct,
             "data_inicio": dt_ini,
             "taxa": taxa,
             "capital_emprestado": total_aportado,
@@ -3589,10 +3672,10 @@ def _bi_construir_base(hoje_ref: date):
             "seq_so_juros": consec_juros,
         })
 
-        if status_ct == "ativo" and saldo_ab > Decimal("0.01") and prox_venc:
+        if not esta_quitado and prox_venc:
             diff = (prox_venc - hoje_ref).days
             if diff <= 30:
-                val_prev = arredondar(saldo_ab * taxa / Decimal("100"))
+                val_prev = arredondar(to_decimal(calc.get("valor_cobranca", 0)))
                 previsao_atrasos.append({
                     "contrato_id": cid,
                     "cliente": cliente_nome,
@@ -3613,11 +3696,9 @@ def _bi_carregar_cache(hoje_iso: str):
     return _bi_construir_base(date.fromisoformat(hoje_iso))
 
 
-def render_aba_bi():
+def render_aba_bi(hoje_ref: date):
     st.subheader("BI — Inteligência Financeira da Carteira")
-    hoje = hoje_fortaleza()
 
-    # Botão rápido de atualizar cache
     col_t, col_r = st.columns([5, 1])
     with col_t:
         st.caption("Matemática em Decimal • Regras oficiais de financeiro.py (Juros primeiro FIFO) • Valores em R$ PT-BR")
@@ -3626,7 +3707,7 @@ def render_aba_bi():
             st.cache_data.clear()
             st.rerun()
 
-    pos_all, ent_all, sai_all, prev_all = _bi_carregar_cache(hoje.isoformat())
+    pos_all, ent_all, sai_all, prev_all = _bi_carregar_cache(hoje_ref.isoformat())
 
     # 1. FILTROS GLOBAIS
     modo_periodo = st.segmented_control(
@@ -3637,11 +3718,11 @@ def render_aba_bi():
     ) or "Mês"
 
     if modo_periodo == "Dia":
-        d_ini_f = d_fim_f = st.date_input("Data de referência", value=hoje, key="bi_dia_ref")
+        d_ini_f = d_fim_f = st.date_input("Data de referência", value=hoje_ref, key="bi_dia_ref")
     elif modo_periodo == "Mês":
         c_m1, c_m2 = st.columns([1.2, 3.8])
         with c_m1:
-            mes_ref = st.date_input("Mês de referência", value=hoje.replace(day=1), key="bi_mes_ref")
+            mes_ref = st.date_input("Mês de referência", value=hoje_ref.replace(day=1), key="bi_mes_ref")
         d_ini_f = mes_ref.replace(day=1)
         if mes_ref.month == 12:
             d_fim_f = date(mes_ref.year, 12, 31)
@@ -3652,9 +3733,9 @@ def render_aba_bi():
     elif modo_periodo == "Personalizado":
         c_p1, c_p2 = st.columns(2)
         with c_p1:
-            d_ini_f = st.date_input("De", value=hoje.replace(day=1), key="bi_per_ini")
+            d_ini_f = st.date_input("De", value=hoje_ref.replace(day=1), key="bi_per_ini")
         with c_p2:
-            d_fim_f = st.date_input("Até", value=hoje, key="bi_per_fim")
+            d_fim_f = st.date_input("Até", value=hoje_ref, key="bi_per_fim")
     else:
         d_ini_f = date(2000, 1, 1)
         d_fim_f = date(2100, 12, 31)
@@ -3704,8 +3785,8 @@ def render_aba_bi():
         sum((r["taxa"] * r["total_praca"] for r in pos_ativos), Decimal("0.00")) / dinheiro_praca
         if dinheiro_praca > Decimal("0.00") else Decimal("0.00")
     )
-    prev_7d = arredondar(sum((r["valor_previsto"] for r in prev_f if r["vencimento"] <= hoje + timedelta(days=7)), Decimal("0.00")))
-    prev_30d = arredondar(sum((r["valor_previsto"] for r in prev_f if r["vencimento"] <= hoje + timedelta(days=30)), Decimal("0.00")))
+    prev_7d = arredondar(sum((r["valor_previsto"] for r in prev_f if r["vencimento"] <= hoje_ref + timedelta(days=7)), Decimal("0.00")))
+    prev_30d = arredondar(sum((r["valor_previsto"] for r in prev_f if r["vencimento"] <= hoje_ref + timedelta(days=30)), Decimal("0.00")))
 
     cards_b1 = (
         '<div class="bi-grid-4">'
@@ -3811,7 +3892,6 @@ def render_aba_bi():
     # 4. BLOCO 3 — GRÁFICOS (PLOTLY 2x2)
     st.markdown('<div class="bi-section-title">Bloco 3 — Gráficos (Visão Analítica 2x2)</div>', unsafe_allow_html=True)
 
-    # Série mensal
     meses_map = {}
     for r in ent_f_sec:
         mk = r["data"].strftime("%Y-%m")
@@ -3874,7 +3954,7 @@ def render_aba_bi():
         for r in pos_ativos:
             da = r["dias_atraso"]
             if da == 0:
-                if r["prox_vencimento"] and r["prox_vencimento"] <= hoje + timedelta(days=7):
+                if r["prox_vencimento"] and r["prox_vencimento"] <= hoje_ref + timedelta(days=7):
                     b_vals["A vencer em 7d"] += r["total_praca"]
                 else:
                     b_vals["Em dia"] += r["total_praca"]
@@ -4003,7 +4083,7 @@ def render_aba_bi():
             } for cli, g in sorted(ag.items(), key=lambda x: x[1]["t_praca"], reverse=True)]
         df_pos = pd.DataFrame(rows_p)
         st.dataframe(df_pos, use_container_width=True, hide_index=True)
-        _bi_render_downloads(df_pos, "posicao_completa", "pos")
+        _bi_render_downloads(df_pos, "posicao_completa", "pos", hoje_ref)
 
     with sb2:
         f_tipo_e = st.segmented_control(
@@ -4024,7 +4104,7 @@ def render_aba_bi():
             "Obs.": r["obs"],
         } for r in sorted(ent_show, key=lambda x: x["data"], reverse=True)])
         st.dataframe(df_ent, use_container_width=True, hide_index=True)
-        _bi_render_downloads(df_ent, "entradas_periodo", "ent")
+        _bi_render_downloads(df_ent, "entradas_periodo", "ent", hoje_ref)
 
     with sb3:
         df_sai = pd.DataFrame([{
@@ -4037,7 +4117,7 @@ def render_aba_bi():
             "Obs.": r["obs"],
         } for r in sorted(sai_per, key=lambda x: x["data"], reverse=True)])
         st.dataframe(df_sai, use_container_width=True, hide_index=True)
-        _bi_render_downloads(df_sai, "saidas_periodo", "sai")
+        _bi_render_downloads(df_sai, "saidas_periodo", "sai", hoje_ref)
 
     with sb4:
         prev_ord = sorted(prev_f, key=lambda x: (-x["dias_atraso"], x["vencimento"]))
@@ -4052,7 +4132,7 @@ def render_aba_bi():
             "Saldo Total": fmt_brl(r["saldo_total"]),
         } for r in prev_ord])
         st.dataframe(df_prev, use_container_width=True, hide_index=True)
-        _bi_render_downloads(df_prev, "previsao_atrasos", "prev")
+        _bi_render_downloads(df_prev, "previsao_atrasos", "prev", hoje_ref)
 
     with sb5:
         rk_map = {}
@@ -4079,12 +4159,14 @@ def render_aba_bi():
             "Alerta de Rolagem (>=3x só juros)": f"⚠️ Sim ({g['seq_j']}x)" if g["rolagem"] else "Não",
         } for cli, g in sorted(rk_map.items(), key=lambda x: x[1]["t_praca"], reverse=True)])
         st.dataframe(df_rk, use_container_width=True, hide_index=True)
-        _bi_render_downloads(df_rk, "ranking_clientes", "rk")
+        _bi_render_downloads(df_rk, "ranking_clientes", "rk", hoje_ref)
 
 
-if aba == "BI":
-    render_aba_bi()
+elif aba == "BI":
+    render_aba_bi(hoje)
 
+
+# ------------------------------------------------------------------------------
 # ABA 8: SISTEMA / DIAGNÓSTICO (SOMENTE LEITURA + BACKUP + AUDITORIA)
 # ------------------------------------------------------------------------------
 elif aba == "Sistema":
